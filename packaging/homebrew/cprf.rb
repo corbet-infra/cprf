@@ -1,5 +1,5 @@
-# Homebrew formula for a tap (homebrew-core needs notability). NOT PUBLISHED: needs a public source URL.
-# Proposed tap repository: corbet-infra/homebrew-tap (Julian names it); users: brew tap <owner>/<tap> && brew install cprf
+# Homebrew formula for a tap (homebrew-core needs notability). Not yet published; the sha256 is a placeholder.
+# TODO: publish in a tap repository; users then run: brew tap <owner>/<tap> && brew install cprf
 class Cprf < Formula
   include Language::Python::Virtualenv
 

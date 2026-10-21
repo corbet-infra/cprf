@@ -23,6 +23,7 @@ class Node:
     nics: list[str]
     tools: dict[str, str] = field(default_factory=dict)  # name -> resolved path
     servers: set[str] = field(default_factory=set)
+    dev: dict[str, str] = field(default_factory=dict)  # logical NIC name -> real device on this node
 
     def step(self, do: str, undo: str | None = None) -> str:
         return self.journal.step(do, undo)
@@ -31,9 +32,12 @@ class Node:
         """Start a background process under setsid; its pid file lives in the journal directory; the undo kills only that pid, after checking its command line."""
         pid = f"{self.journal.dir}/{name}.pid"
         self.step(
-            f"setsid sh -c '{cmd} >/dev/null 2>&1 & echo \$! > {pid}' </dev/null >/dev/null 2>&1; sleep 0.5",
-            f'p=\$(cat {pid} 2>/dev/null); [ -n "\$p" ] && grep -q {marker} /proc/\$p/cmdline 2>/dev/null && kill \$p; true',
+            f"setsid sh -c '{cmd} >/dev/null 2>&1 & echo $! > {pid}' </dev/null >/dev/null 2>&1; sleep 0.5",
+            f'p=$(cat {pid} 2>/dev/null); [ -n "$p" ] && grep -q {marker} /proc/$p/cmdline 2>/dev/null && kill $p; true',
         )
+
+    def d(self, nic: str) -> str:
+        return self.dev.get(nic, nic)
 
     def tool(self, name: str) -> str:
         return shlex.quote(self.tools.get(name, name))

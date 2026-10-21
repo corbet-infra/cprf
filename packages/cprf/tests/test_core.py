@@ -94,3 +94,31 @@ def test_plugin_end_to_end(pytester: pytest.Pytester, tmp_path: Path) -> None:
     assert (tmp_path / "log").exists()  # teardown replayed
     assert not (tmp_path / "locks" / "site").exists()  # lock released
     assert aggregate(res)[0]["n"] == 3
+
+
+def test_nix_tool_is_pinned_by_a_gc_root_with_undo(tmp_path: Path) -> None:
+    from cprf.tools import ToolSpec, resolve
+
+    cmds: list[str] = []
+
+    class Fake(Host):
+        def __init__(self) -> None:
+            self.name, self.spec, self.cfg = "f", "fake://", {}
+
+        def run(self, cmd: str, check: bool = True):  # type: ignore[no-untyped-def]
+            from cprf.host import Result
+
+            cmds.append(cmd)
+            return Result(
+                0,
+                "/nix/store/x-iperf3\n" if "nix build" in cmd else ("" if "command -v" in cmd else "ok\n"),
+                "",
+            )
+
+    h = Fake()
+    j = Journal(h, "r", "/run/cprf")
+    r = resolve(h, ToolSpec("iperf3", nix="nixpkgs#iperf3", order=["nix"]), j)
+    assert r.provider == "nix"
+    build = next(c for c in cmds if "nix build" in c)
+    assert "-o /run/cprf/r/gcroot-iperf3" in build and "--max-jobs 0" in build
+    assert any("rm -f /run/cprf/r/gcroot-iperf3" in c for c in cmds)

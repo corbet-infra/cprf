@@ -28,6 +28,8 @@ def test_cell(
     if isinstance(cand, str):
         pytest.skip(f"{candidate_label} infeasible: {cand}")
     p = cprf.profile
+    if test not in request.config.getoption("net_tests").split(","):
+        pytest.skip("not selected by --net-tests")
     if p.name == "quick" and test not in QUICK:
         pytest.skip("not in the quick profile")
     metric = "throughput" if test in ("tcp_nup", "tcp_ndown") else "latency_p99_us"

@@ -35,6 +35,8 @@ def take(host: Host, extra: dict[str, str] | None = None) -> dict[str, str]:
         out = host.run(cmd, check=False).out
         for rx, rep in _NORMALISE:
             out = rx.sub(rep, out)
+        if key == "mounts":  # the first "ip netns add" mounts /run/netns itself; that is not test state
+            out = "\n".join(ln for ln in out.splitlines() if " /run/netns " not in ln)
         snap[key] = out.strip()
     return snap
 

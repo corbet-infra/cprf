@@ -27,6 +27,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "--net-candidates", default=DEFAULT, help="name:tunnels-per-nic:nic[:balance], comma separated"
     )
     g.addoption("--net-streams", type=int, default=8)
+    g.addoption("--net-tests", default="tcp_nup,tcp_ndown,rrul,lat", help="cells to run, comma separated")
     g.addoption(
         "--net-nixpkgs",
         default="nixpkgs",
@@ -66,11 +67,16 @@ def _tools(ref: str) -> dict[str, ToolSpec]:
 
 def _node(c: Cprf, name: str, role: int, nics: list[str], ref: str) -> Node:
     h = c.host(name)
+    dev = dict(h.cfg.get("nic_map", {}))
+    fixed = dict(h.cfg.get("addr", {}))
     addr = {
-        n: h.sh(f"ip -4 -o addr show dev {n} scope global | awk '{{print $4}}' | head -1 | cut -d/ -f1")
+        n: fixed.get(n)
+        or h.sh(
+            f"ip -4 -o addr show dev {dev.get(n, n)} scope global | awk '{{print $4}}' | head -1 | cut -d/ -f1"
+        )
         for n in nics
     }
-    node = Node(h, c.journal(name), role, addr, nics)
+    node = Node(h, c.journal(name), role, addr, nics, dev=dev)
     for key, spec in _tools(ref).items():
         node.tools[key] = c.tool(name, spec).path
     node.tools["netperf_bin"] = node.tools["netserver"].rsplit("/", 1)[0]

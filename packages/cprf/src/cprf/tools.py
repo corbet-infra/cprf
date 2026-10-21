@@ -7,6 +7,7 @@ import shlex
 from dataclasses import dataclass, field
 
 from cprf.host import Host
+from cprf.journal import Journal
 
 
 @dataclass
@@ -35,7 +36,8 @@ class Resolved:
 CACHE = "/var/cache/cprf/tools"
 
 
-def resolve(host: Host, spec: ToolSpec) -> Resolved:
+def resolve(host: Host, spec: ToolSpec, journal: Journal | None = None) -> Resolved:
+    """With a journal, every delivered tool is pinned for the whole run: a Nix GC root (nix build -o) or a copy in the run's tool dir; the undo removes it."""
     path, how = "", ""
     for provider in spec.order:
         if provider == "pinned" and spec.url and spec.sha256:
@@ -46,13 +48,22 @@ def resolve(host: Host, spec: ToolSpec) -> Resolved:
                     f"echo '{spec.sha256}  {dest}.tmp' | sha256sum -c - >/dev/null && chmod +x {dest}.tmp && mv {dest}.tmp {dest}"
                 )
             path, how = dest, "pinned"
+            if journal:
+                run_copy = f"{journal.dir}/tools/{spec.exe}"
+                journal.step(f"mkdir -p {journal.dir}/tools && cp {dest} {run_copy}", f"rm -f {run_copy}")
+                path = run_copy
         elif provider == "system":
             r = host.run(f"command -v {shlex.quote(spec.exe)}", check=False)
             if r.rc == 0:
                 path, how = r.out.strip(), "system"
         elif provider == "nix" and spec.nix:
+            root = f"{journal.dir}/gcroot-{spec.name}" if journal else ""
+            if journal:
+                journal.undo(f"rm -f {root}")
+            out_opt = f"-o {shlex.quote(root)}" if journal else "--no-link"
             r = host.run(
-                f"nix build --no-link --print-out-paths {shlex.quote(spec.nix)} | head -1", check=False
+                f"nix build --max-jobs 0 {out_opt} --print-out-paths {shlex.quote(spec.nix)} | head -1",
+                check=False,
             )
             if r.rc == 0 and r.out.strip():
                 path, how = f"{r.out.strip()}/bin/{spec.exe}", "nix"

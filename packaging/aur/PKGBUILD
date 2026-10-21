@@ -1,5 +1,5 @@
-# Maintainer: Julian Y. Richard Corbet
-# NOT PUBLISHED: needs a public source URL (visibility is Julian's decision).
+# Maintainer: TODO
+# TODO: submit to the AUR once a tagged release tarball exists.
 pkgname=python-cprf
 _name=cprf
 pkgver=0.1.0

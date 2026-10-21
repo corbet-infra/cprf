@@ -18,6 +18,7 @@ dev = ["ruff", "mypy", "pytest", "pytest-randomly", "pytest-testinfra", "types-p
 
 [tool.ruff]
 line-length = 110
+extend-exclude = ["tests/vm/ctl"]
 target-version = "py312"
 
 [tool.ruff.lint]

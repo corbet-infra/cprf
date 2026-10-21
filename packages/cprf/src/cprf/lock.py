@@ -7,6 +7,8 @@ import datetime
 import os
 from pathlib import Path
 
+DEFAULT_LOCK_DIR = os.environ.get("CPRF_LOCK_DIR", str(Path.home() / ".local" / "state" / "cprf" / "locks"))
+
 
 class LockHeld(RuntimeError):
     pass

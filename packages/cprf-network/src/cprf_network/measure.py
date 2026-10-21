@@ -43,7 +43,7 @@ def run_once(link: Link, cand: Candidate, test: str, streams: int, p: Profile) -
     dur = p.duration
     with ThreadPoolExecutor(max_workers=16) as ex:
         # 1. background, both nodes, same length for everything we compare against
-        bgs = list(ex.map(lambda n: collect.sample(n, nics, 0, p.bg_seconds), (a, b)))
+        bgs = list(ex.map(lambda n: collect.sample(n, [n.d(x) for x in nics], 0, p.bg_seconds), (a, b)))
         busy = max(
             collect.cpu_seconds(d) / p.bg_seconds / int(n.host.facts()["vcpu"])
             for d, n in zip(bgs, (a, b), strict=True)
@@ -52,8 +52,8 @@ def run_once(link: Link, cand: Candidate, test: str, streams: int, p: Profile) -
         idle = [collect.cpu_seconds(d) / p.bg_seconds for d in bgs]
         # 2. the load plus samplers inside it
         win = dur - SKIP - 2
-        sa = ex.submit(collect.sample, a, nics, SKIP + 1, win)
-        sb = ex.submit(collect.sample, b, nics, SKIP + 1, win)
+        sa = ex.submit(collect.sample, a, [a.d(x) for x in nics], SKIP + 1, win)
+        sb = ex.submit(collect.sample, b, [b.d(x) for x in nics], SKIP + 1, win)
         jobs = []
         kind = "down" if test in ("tcp_ndown", "iperf3_down") else "up"
         streams_per = max(1, streams // len(cand.targets))
@@ -97,8 +97,8 @@ def run_once(link: Link, cand: Candidate, test: str, streams: int, p: Profile) -
         lat["icmp_p99_ms"] = workloads.percentile(ping, 99)
     gb = mbit / 8000 * win
     cpu = (collect.cpu_seconds(da) - idle[0] * win) + (collect.cpu_seconds(db) - idle[1] * win)
-    snd = db if kind == "down" else da
-    wire = {n: snd.get(f"{n}.tx_bytes", 0) * 8 / win / 1e9 for n in nics}
+    snd, sn = (db, b) if kind == "down" else (da, a)
+    wire = {n: snd.get(f"{sn.d(n)}.tx_bytes", 0) * 8 / win / 1e9 for n in nics}
     ok, why = background_ok(busy, bg_mbit, mbit, p)
     return Run(
         ok,

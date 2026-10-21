@@ -7,6 +7,7 @@ from collections.abc import Iterator
 
 import pytest
 
+from cprf.lock import DEFAULT_LOCK_DIR
 from cprf.session import Cprf
 
 
@@ -28,7 +29,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     )
     g.addoption(
         "--cprf-lock-dir",
-        default="/home/richc/agents/scratch/fleet-locks",
+        default=DEFAULT_LOCK_DIR,
         help="directory of the site locks",
     )
     g.addoption("--cprf-owner", help="owner prefix written to the lock")

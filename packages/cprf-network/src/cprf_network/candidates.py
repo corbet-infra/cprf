@@ -97,7 +97,7 @@ def ipsec(a: Node, b: Node, spec: Spec, idx: int) -> Candidate:
         kf, kr = secrets.token_hex(36), secrets.token_hex(36)
         for n, src, dst, kout, kin in ((a, addr_a, addr_b, kf, kr), (b, addr_b, addr_a, kr, kf)):
             n.step(
-                f"modprobe esp4 2>/dev/null; modprobe xfrm_interface 2>/dev/null; ip link add {dev} type xfrm dev {nic} if_id {ifid}",
+                f"modprobe esp4 2>/dev/null; modprobe xfrm_interface 2>/dev/null; ip link add {dev} type xfrm dev {n.d(nic)} if_id {ifid}",
                 f"ip link del {dev}",
             )
             _inner_up(n, dev, idx, t)
@@ -142,7 +142,7 @@ def snat(a: Node, b: Node, spec: Spec, idx: int) -> Candidate:
     targets: list[str] = []
     for n in (a, b):
         for nic in nics:
-            if n.host.sh(f"cat /proc/sys/net/ipv4/conf/{nic}/forwarding") != "1":
+            if n.host.sh(f"cat /proc/sys/net/ipv4/conf/{n.d(nic)}/forwarding") != "1":
                 raise Infeasible(
                     f"{n.host.name}: forwarding is off on {nic}; snat needs it (not changed by cprf)"
                 )
@@ -166,9 +166,13 @@ def snat(a: Node, b: Node, spec: Spec, idx: int) -> Candidate:
             mine, theirs = 10 * n.role + i, 10 * peer.role + i
             n.step(f"ip -n {ns} addr add 10.243.{idx}.{mine}/32 dev lo")
             n.step(f"ip route replace 10.243.{idx}.{mine}/32 via 10.243.{idx}.2 dev {vh} table {tbl}")
-            n.step(f"ip route replace 10.243.{idx}.{theirs}/32 via {peer.addr[nic]} dev {nic} table {tbl}")
+            n.step(
+                f"ip route replace 10.243.{idx}.{theirs}/32 via {peer.addr[nic]} dev {n.d(nic)} table {tbl}"
+            )
             if n is a:
-                a.step(f"nft add rule ip cprfnat post ip saddr 10.243.{idx}.{mine} oifname {nic} masquerade")
+                a.step(
+                    f"nft add rule ip cprfnat post ip saddr 10.243.{idx}.0/24 oifname {a.d(nic)} masquerade"
+                )
         targets.append(f"10.243.{idx}.{20 + i}")
     return Candidate(spec, idx, targets, client_ns=ns, server_ns=ns)
 

@@ -88,7 +88,7 @@ class Cprf:
         return self.journals[name]
 
     def tool(self, host: str, spec: ToolSpec) -> Resolved:
-        r = resolve(self.host(host), spec)
+        r = resolve(self.host(host), spec, self.journals[host])
         self.tools[f"{host}:{spec.name}"] = {"version": r.version, "sha256": r.sha256, "provider": r.provider}
         return r
 

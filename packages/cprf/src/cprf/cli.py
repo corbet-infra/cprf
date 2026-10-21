@@ -10,7 +10,7 @@ from pathlib import Path
 
 from cprf.host import Host
 from cprf.journal import STATE_DIR, cleanup_all
-from cprf.lock import LockHeld, SiteLock
+from cprf.lock import DEFAULT_LOCK_DIR, LockHeld, SiteLock
 from cprf.report import render
 
 
@@ -24,7 +24,7 @@ def main(argv: list[str] | None = None) -> int:
     lk.add_argument("action", choices=["take", "release", "status"])
     lk.add_argument("name")
     lk.add_argument("--owner", default="cprf")
-    lk.add_argument("--lock-dir", default="/home/richc/agents/scratch/fleet-locks")
+    lk.add_argument("--lock-dir", default=DEFAULT_LOCK_DIR)
     r = sub.add_parser("report", help="markdown or CSV from a results JSONL")
     r.add_argument("results")
     r.add_argument("--format", choices=["markdown", "csv"], default="markdown")

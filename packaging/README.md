@@ -1,7 +1,7 @@
-# Packaging (prepared, nothing published)
+# Packaging (prepared, not yet published)
 
 | Target | File | Status |
 |---|---|---|
-| PyPI | `packages/*/pyproject.toml` (hatchling, SPDX licence, entry points); build with `uv build --package cprf` | not uploaded; needs Julian's decision on visibility and the PyPI project names |
-| AUR | `packaging/aur/PKGBUILD` (`python-cprf`) | not submitted; needs a public source tarball |
-| Homebrew | `packaging/homebrew/cprf.rb` for a tap (homebrew-core needs notability); proposed repository `homebrew-tap` under the owner Julian picks | not published; sha256 is a placeholder |
+| PyPI | `packages/*/pyproject.toml` (hatchling, SPDX licence, entry points); build with `uv build --package cprf` | TODO: upload |
+| AUR | `packaging/aur/PKGBUILD` (`python-cprf`) | TODO: submit after the first tagged release |
+| Homebrew | `packaging/homebrew/cprf.rb` for a tap (homebrew-core needs notability) | TODO: create the tap, fill in the sha256 |
