@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+"""Throughput, CPU-s/GB and latency under load for every candidate. Matrix by parametrize; order by pytest-randomly; repetitions stop when converged."""
+
+from __future__ import annotations
+
+import pytest
+from cprf.session import Cprf
+from cprf.validity import converged
+
+from cprf_network.measure import Link, metadata, run_once
+from cprf_network.model import Candidate
+
+TESTS = ["tcp_nup", "tcp_ndown", "rrul", "lat"]
+QUICK = {"tcp_nup", "rrul"}
+
+
+@pytest.mark.parametrize("test", TESTS)
+def test_cell(
+    cprf: Cprf,
+    request: pytest.FixtureRequest,
+    link: Link,
+    candidates: dict[str, Candidate | str],
+    candidate_label: str,
+    test: str,
+    rep: int,
+) -> None:
+    cand = candidates[candidate_label]
+    if isinstance(cand, str):
+        pytest.skip(f"{candidate_label} infeasible: {cand}")
+    p = cprf.profile
+    if p.name == "quick" and test not in QUICK:
+        pytest.skip("not in the quick profile")
+    metric = "throughput" if test in ("tcp_nup", "tcp_ndown") else "latency_p99_us"
+    cell = cprf.meta(request)["cell"]
+    if converged(cprf.sink.valid(cell, metric), p):
+        pytest.skip("converged")
+    for attempt in range(4):
+        r = run_once(link, cand, test, link.flent_streams, p)
+        extra = {
+            **metadata(r),
+            "candidate": candidate_label,
+            "test": test,
+            "discarded": not r.valid,
+            "reason": r.reason,
+            "attempt": attempt,
+        }
+        if test in ("tcp_nup", "tcp_ndown"):
+            cprf.record(request, "throughput", r.gbps, "Gbit/s", **extra)
+            cprf.record(request, "cpu_per_gb", r.cpu_s_gb, "CPU-s/GB", **extra)
+        for k, v in r.lat.items():
+            cprf.record(request, f"latency_{k}", v, "us" if k.endswith("_us") else "ms", **extra)
+        if r.valid:
+            return
+    pytest.fail("no valid run in 4 attempts (background not quiet)")

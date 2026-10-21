@@ -1,0 +1,18 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "cprf-storage"
+version = "0.1.0"
+description = "cprf storage benchmark fixtures and workloads"
+readme = "README.md"
+license = "LGPL-3.0-or-later"
+requires-python = ">=3.12"
+dependencies = ["cprf"]
+
+[project.entry-points.cprf]
+storage = "cprf_storage"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cprf_storage"]

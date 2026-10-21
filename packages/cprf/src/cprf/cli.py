@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+"""cprf command line: cleanup (replay leftover journals), lock, report."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import tomllib
+from pathlib import Path
+
+from cprf.host import Host
+from cprf.journal import STATE_DIR, cleanup_all
+from cprf.lock import LockHeld, SiteLock
+from cprf.report import render
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="cprf")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    c = sub.add_parser("cleanup", help="replay leftover journals on the targets (after a crash)")
+    c.add_argument("--inventory", required=True)
+    c.add_argument("--state-dir", default=STATE_DIR)
+    lk = sub.add_parser("lock", help="take, release or show a site lock")
+    lk.add_argument("action", choices=["take", "release", "status"])
+    lk.add_argument("name")
+    lk.add_argument("--owner", default="cprf")
+    lk.add_argument("--lock-dir", default="/home/richc/agents/scratch/fleet-locks")
+    r = sub.add_parser("report", help="markdown or CSV from a results JSONL")
+    r.add_argument("results")
+    r.add_argument("--format", choices=["markdown", "csv"], default="markdown")
+    a = p.parse_args(argv)
+    if a.cmd == "cleanup":
+        hosts = tomllib.loads(Path(a.inventory).read_text()).get("hosts", {})
+        for name, e in hosts.items():
+            h = Host(name, e["spec"], **e.get("backend_args", {}))
+            print(f"{name}: replayed {cleanup_all(h, a.state_dir)} leftover journal(s)")
+        return 0
+    if a.cmd == "lock":
+        lock = SiteLock(Path(a.lock_dir), a.name, a.owner)
+        if a.action == "status":
+            f = lock.path / "owner"
+            print(f"held: {f.read_text().strip()}" if f.exists() else "free")
+            return 0
+        if a.action == "take":
+            try:
+                lock.take()
+            except LockHeld as e:
+                print(e, file=sys.stderr)
+                return 1
+            print(lock.line)
+            return 0
+        f = lock.path / "owner"
+        if not f.exists() or f.read_text().split()[0] != a.owner:
+            print("owner line is not this owner", file=sys.stderr)
+            return 1
+        f.unlink()
+        lock.path.rmdir()
+        return 0
+    print(render(Path(a.results), a.format))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

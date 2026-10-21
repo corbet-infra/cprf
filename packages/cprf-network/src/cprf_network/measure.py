@@ -1,0 +1,124 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+"""One measured run of a cell: background check, workload and samplers in parallel, then the numbers."""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from typing import Any
+
+from cprf.validity import Profile, background_ok
+
+from cprf_network import collect, workloads
+from cprf_network.model import Candidate, Node
+
+SKIP = 2
+
+
+@dataclass
+class Link:
+    a: Node
+    b: Node
+    nics: list[str]
+    flent_streams: int = 8
+
+
+@dataclass
+class Run:
+    valid: bool
+    reason: str
+    gbps: float = 0.0
+    cpu_s_gb: float = 0.0
+    busiest_core: float = 0.0
+    wire_gbps: dict[str, float] = field(default_factory=dict)
+    lat: dict[str, float] = field(default_factory=dict)
+    retr: float = 0.0
+    bg_busy: float = 0.0
+    bg_mbit: float = 0.0
+
+
+def run_once(link: Link, cand: Candidate, test: str, streams: int, p: Profile) -> Run:
+    """test: tcp_nup | tcp_ndown | rrul | lat | iperf3_up | iperf3_down"""
+    a, b, nics = link.a, link.b, link.nics
+    dur = p.duration
+    with ThreadPoolExecutor(max_workers=16) as ex:
+        # 1. background, both nodes, same length for everything we compare against
+        bgs = list(ex.map(lambda n: collect.sample(n, nics, 0, p.bg_seconds), (a, b)))
+        busy = max(
+            collect.cpu_seconds(d) / p.bg_seconds / int(n.host.facts()["vcpu"])
+            for d, n in zip(bgs, (a, b), strict=True)
+        )
+        bg_mbit = max(collect.nic_mbit(d, p.bg_seconds) for d in bgs)
+        idle = [collect.cpu_seconds(d) / p.bg_seconds for d in bgs]
+        # 2. the load plus samplers inside it
+        win = dur - SKIP - 2
+        sa = ex.submit(collect.sample, a, nics, SKIP + 1, win)
+        sb = ex.submit(collect.sample, b, nics, SKIP + 1, win)
+        jobs = []
+        kind = "down" if test in ("tcp_ndown", "iperf3_down") else "up"
+        streams_per = max(1, streams // len(cand.targets))
+        if test == "lat":
+            jobs = [ex.submit(a.host.run, workloads.sockperf_cmd(a, cand, t, dur)) for t in cand.targets]
+        elif test.startswith("iperf3"):
+            jobs = [
+                ex.submit(
+                    a.host.run, workloads.iperf3_cmd(a, cand, t, 5201 + i, dur, streams_per, kind == "down")
+                )
+                for i, t in enumerate(cand.targets)
+            ]
+        else:
+            jobs = [
+                ex.submit(
+                    a.host.run,
+                    workloads.flent_cmd(a, cand, test, t, dur, streams_per, f"{a.journal.dir}/flent{i}"),
+                )
+                for i, t in enumerate(cand.targets)
+            ]
+            if test == "rrul":
+                jobs += [
+                    ex.submit(a.host.run, workloads.sockperf_cmd(a, cand, t, dur - 2)) for t in cand.targets
+                ]
+        outs = [j.result().out for j in jobs]
+        da, db = sa.result(), sb.result()
+    mbit, retr, ping, lat = 0.0, 0.0, [], {}
+    for o in outs:
+        if test == "lat" or o.lstrip().startswith("sockperf"):
+            lat.update(workloads.sockperf_parse(o))
+        elif test.startswith("iperf3"):
+            r = workloads.iperf3_parse(o)
+            mbit += r["mbit"]
+            retr += r["retr"]
+        else:
+            r2 = workloads.flent_parse(o, kind, SKIP)
+            mbit += r2["mbit"]
+            ping += r2["ping"]
+    if ping:
+        lat["icmp_p50_ms"] = workloads.percentile(ping, 50)
+        lat["icmp_p99_ms"] = workloads.percentile(ping, 99)
+    gb = mbit / 8000 * win
+    cpu = (collect.cpu_seconds(da) - idle[0] * win) + (collect.cpu_seconds(db) - idle[1] * win)
+    snd = db if kind == "down" else da
+    wire = {n: snd.get(f"{n}.tx_bytes", 0) * 8 / win / 1e9 for n in nics}
+    ok, why = background_ok(busy, bg_mbit, mbit, p)
+    return Run(
+        ok,
+        why,
+        mbit / 1000,
+        cpu / gb if gb > 0 else 0.0,
+        max(collect.busiest_core(da, win), collect.busiest_core(db, win)),
+        wire,
+        lat,
+        retr,
+        busy,
+        bg_mbit,
+    )
+
+
+def metadata(r: Run) -> dict[str, Any]:
+    return {
+        "wire_gbps": r.wire_gbps,
+        "busiest_core": round(r.busiest_core, 3),
+        "bg_busy_per_vcpu": round(r.bg_busy, 3),
+        "bg_mbit": round(r.bg_mbit, 2),
+        "retr": r.retr,
+    }

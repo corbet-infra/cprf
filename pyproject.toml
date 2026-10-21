@@ -1,0 +1,41 @@
+[project]
+name = "cprf-workspace"
+version = "0"
+requires-python = ">=3.12"
+dependencies = ["cprf", "cprf-network"]
+
+[tool.uv.workspace]
+members = ["packages/*"]
+
+[tool.uv.sources]
+cprf = { workspace = true }
+cprf-network = { workspace = true }
+cprf-storage = { workspace = true }
+cprf-python = { workspace = true }
+
+[dependency-groups]
+dev = ["ruff", "mypy", "pytest", "pytest-randomly", "pytest-testinfra", "types-pyyaml"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["packages"]
+mypy_path = ["packages/cprf/src", "packages/cprf-network/src", "packages/cprf-storage/src", "packages/cprf-python/src"]
+namespace_packages = true
+explicit_package_bases = true
+
+[tool.pytest.ini_options]
+testpaths = ["packages"]
+addopts = "-p no:cacheprovider"
+
+[[tool.mypy.overrides]]
+module = ["testinfra", "testinfra.*"]
+ignore_missing_imports = true

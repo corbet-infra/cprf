@@ -1,0 +1,21 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "cprf-network"
+version = "0.1.0"
+description = "cprf network benchmark fixtures and workloads"
+readme = "README.md"
+license = "LGPL-3.0-or-later"
+requires-python = ">=3.12"
+dependencies = ["cprf"]
+
+[project.entry-points.cprf]
+network = "cprf_network"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cprf_network"]
+
+[project.entry-points.pytest11]
+cprf_network = "cprf_network.plugin"

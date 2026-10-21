@@ -1,0 +1,146 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+"""The session object behind the 'cprf' fixture: lock, hosts, journals, snapshots, results metadata."""
+
+from __future__ import annotations
+
+import hashlib
+import inspect
+import json
+import subprocess
+import time
+import tomllib
+import uuid
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from cprf import snapshot
+from cprf.host import Host
+from cprf.journal import Journal
+from cprf.lock import SiteLock
+from cprf.results import Sample, Sink
+from cprf.tools import Resolved, ToolSpec, resolve
+from cprf.validity import PROFILES, Profile
+
+
+class Cprf:
+    def __init__(self, config: pytest.Config) -> None:
+        o = config.getoption
+        self.run_id = time.strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex[:6]
+        self.profile: Profile = PROFILES[o("cprf_profile")]
+        self.keep: bool = o("cprf_keep")
+        self.verify: bool = not o("cprf_no_verify")
+        self.state_dir: str = o("cprf_state_dir")
+        self.sink = Sink(Path(o("cprf_results")) if o("cprf_results") else None)
+        self.rootpath = Path(config.rootpath)
+        self.inventory: dict[str, Any] = {}
+        if o("cprf_inventory"):
+            self.inventory = tomllib.loads(Path(o("cprf_inventory")).read_text()).get("hosts", {})
+        self.hosts: dict[str, Host] = {}
+        self.journals: dict[str, Journal] = {}
+        self.before: dict[str, dict[str, str]] = {}
+        self.facts_hash: dict[str, str] = {}
+        self.tools: dict[str, dict[str, str]] = {}
+        self.problems: list[str] = []
+        self.lock: SiteLock | None = None
+        if o("cprf_lock"):
+            owner = o("cprf_owner") or "cprf"
+            self.lock = SiteLock(Path(o("cprf_lock_dir")), o("cprf_lock"), owner)
+            self.lock.take()
+        self.commit = self._commit()
+
+    def _commit(self) -> str:
+        try:
+            rev = subprocess.run(
+                ["git", "-C", str(self.rootpath), "rev-parse", "--short", "HEAD"],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip()
+            dirty = subprocess.run(
+                ["git", "-C", str(self.rootpath), "status", "--porcelain"],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip()
+            return rev + ("+dirty" if dirty else "")
+        except (subprocess.CalledProcessError, FileNotFoundError):
+            return "unknown"
+
+    def host(self, name: str) -> Host:
+        if name not in self.hosts:
+            entry = self.inventory.get(name)
+            if entry is None:
+                raise KeyError(f"host {name} is not in the inventory")
+            h = Host(name, entry["spec"], **entry.get("backend_args", {}))
+            h.cfg = entry
+            self.hosts[name] = h
+            self.facts_hash[name] = hashlib.sha256(
+                json.dumps(h.facts(), sort_keys=True).encode()
+            ).hexdigest()[:16]
+            self.journals[name] = Journal(h, self.run_id, self.state_dir)
+            self.before[name] = snapshot.take(h)
+        return self.hosts[name]
+
+    def journal(self, name: str) -> Journal:
+        self.host(name)
+        return self.journals[name]
+
+    def tool(self, host: str, spec: ToolSpec) -> Resolved:
+        r = resolve(self.host(host), spec)
+        self.tools[f"{host}:{spec.name}"] = {"version": r.version, "sha256": r.sha256, "provider": r.provider}
+        return r
+
+    def meta(self, request: pytest.FixtureRequest, **extra: Any) -> dict[str, Any]:
+        node = request.node
+        params = dict(getattr(getattr(node, "callspec", None), "params", {}))
+        func = getattr(node, "function", None)
+        src = inspect.getsource(func) if func else node.name
+        cell_params = {k: v for k, v in params.items() if k != "rep"}
+        return {
+            "run_id": self.run_id,
+            "test_id": node.nodeid,
+            "cell": f"{getattr(node, 'originalname', node.name)}[{json.dumps(cell_params, sort_keys=True, default=str)}]",
+            "test_version": hashlib.sha256(
+                (src + json.dumps(params, sort_keys=True, default=str)).encode()
+            ).hexdigest()[:12],
+            "commit": self.commit,
+            "profile": self.profile.name,
+            "seed": request.config.getoption("randomly_seed", None),
+            "tools": self.tools,
+            "host_facts": self.facts_hash,
+            "repetition": params.get("rep", 0),
+            "discarded": False,
+            **extra,
+        }
+
+    def record(
+        self, request: pytest.FixtureRequest, metric: str, value: float, unit: str, **extra: Any
+    ) -> Sample:
+        s = Sample(metric, float(value), unit, self.meta(request, **extra))
+        self.sink.add(s)
+        return s
+
+    def finish(self) -> None:
+        """Teardown (unless --keep), verify-clean, release the lock. Called from the fixture finalizer, whatever happened."""
+        try:
+            if not self.keep:
+                for j in self.journals.values():
+                    j.replay()
+                if self.verify:
+                    for name, h in self.hosts.items():
+                        self.problems += [
+                            f"{name}: {p}" for p in snapshot.diff(self.before[name], snapshot.take(h))
+                        ]
+                    self.sink.add(
+                        Sample(
+                            "verify_clean",
+                            0.0 if self.problems else 1.0,
+                            "bool",
+                            {"run_id": self.run_id, "problems": self.problems},
+                        )
+                    )
+        finally:
+            if self.lock:
+                self.lock.release()

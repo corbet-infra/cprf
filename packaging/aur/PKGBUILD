@@ -1,0 +1,25 @@
+# Maintainer: Julian Y. Richard Corbet
+# NOT PUBLISHED: needs a public source URL (visibility is Julian's decision).
+pkgname=python-cprf
+_name=cprf
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Modular, versioned benchmark runner on pytest"
+arch=(any)
+url="https://git.corbet.ch/corbet-infra/cprf"
+license=('LGPL-3.0-or-later')
+depends=(python python-pytest python-testinfra python-pytest-randomly)
+makedepends=(python-build python-installer python-hatchling)
+source=("$pkgname-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cd "cprf-$pkgver/packages/cprf"
+  python -m build --wheel --no-isolation
+}
+
+package() {
+  cd "cprf-$pkgver/packages/cprf"
+  python -m installer --destdir="$pkgdir" dist/*.whl
+  install -Dm644 ../../LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
