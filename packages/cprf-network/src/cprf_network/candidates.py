@@ -74,9 +74,13 @@ def kernel_wg(a: Node, b: Node, spec: Spec, idx: int, go: bool = False) -> Candi
             nic = pairs[t - 1][1]
             port = 53000 + idx * 16 + t
             key = f"{n.journal.dir}/{dev}.key"
+            # A node behind NAT (inventory: behind_nat = true) is never an endpoint: the other side only listens and learns it
+            # from the first packet; the NAT'd node sends a persistent keepalive so the mapping stays open.
+            endpoint = "" if peer.host.cfg.get("behind_nat") else f" endpoint {peer.addr[nic]}:{port}"
+            keepalive = " persistent-keepalive 5" if n.host.cfg.get("behind_nat") else ""
             n.step(
                 f"{n.tool('wg')} set {dev} listen-port {port} private-key {key} peer {pubs[peer.role]} "
-                f"allowed-ips {_tun_ip(idx, t, peer.role)}/32 endpoint {peer.addr[nic]}:{port}"
+                f"allowed-ips {_tun_ip(idx, t, peer.role)}/32{endpoint}{keepalive}"
             )
             _inner_up(n, dev, idx, t)
     return Candidate(spec, idx, _targets(spec, idx, len(pairs), devs, "fanout", (a, b)), mtu=1420)

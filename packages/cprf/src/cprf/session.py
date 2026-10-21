@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import inspect
 import json
@@ -29,6 +30,8 @@ class Cprf:
         o = config.getoption
         self.run_id = time.strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex[:6]
         self.profile: Profile = PROFILES[o("cprf_profile")]
+        if o("cprf_bg_seconds"):
+            self.profile = dataclasses.replace(self.profile, bg_seconds=o("cprf_bg_seconds"))
         self.keep: bool = o("cprf_keep")
         self.verify: bool = not o("cprf_no_verify")
         self.state_dir: str = o("cprf_state_dir")
@@ -110,6 +113,9 @@ class Cprf:
             "seed": request.config.getoption("randomly_seed", None),
             "tools": self.tools,
             "host_facts": self.facts_hash,
+            "host_labels": {
+                n: dict(h.cfg.get("labels", {})) for n, h in self.hosts.items() if h.cfg.get("labels")
+            },
             "repetition": params.get("rep", 0),
             "discarded": False,
             **extra,

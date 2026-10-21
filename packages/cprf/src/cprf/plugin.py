@@ -35,6 +35,9 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     g.addoption("--cprf-owner", help="owner prefix written to the lock")
     g.addoption("--cprf-state-dir", default="/run/cprf", help="journal directory on the targets")
     g.addoption(
+        "--cprf-bg-seconds", type=int, help="length of the pre-run background window (default: the profile's)"
+    )
+    g.addoption(
         "--cprf-keep",
         action="store_true",
         help="skip teardown on purpose (the journal stays; use 'cprf cleanup')",

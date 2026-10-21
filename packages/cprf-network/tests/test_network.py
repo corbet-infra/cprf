@@ -168,3 +168,13 @@ def test_suite_matrix_rotation_and_dynamic_repetitions(pytester: pytest.Pytester
     for c in cells:
         assert len([x for x in thr if x["metadata"]["cell"] == c]) == 3
     assert not [x for x in rows if x["metadata"].get("candidate") == "snat:1:ens18"]
+
+
+def test_wireguard_behind_nat_is_initiator_only() -> None:
+    a, b = nodes()
+    a.host.cfg["behind_nat"] = True
+    BUILDERS["kernel-wg"](a, b, Spec.parse("kernel-wg:1:ens18"), 1)
+    a_set = next(c for c in a.host.cmds if " set " in c and "allowed-ips" in c)  # type: ignore[attr-defined]
+    b_set = next(c for c in b.host.cmds if " set " in c and "allowed-ips" in c)  # type: ignore[attr-defined]
+    assert "endpoint" in a_set and "persistent-keepalive 5" in a_set
+    assert "endpoint" not in b_set and "keepalive" not in b_set
