@@ -59,6 +59,8 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
     }
     if "target_label" in metafunc.fixturenames and "target_label" not in marked:
         metafunc.parametrize("target_label", list(_config(metafunc.config)))
+    if "stack_label" in metafunc.fixturenames and "stack_label" not in marked:
+        metafunc.parametrize("stack_label", list(_toml(metafunc.config).get("stacks", {})))
 
 
 def _toml(config: pytest.Config) -> dict[str, Any]:
@@ -83,7 +85,7 @@ def tool_specs(ref: str) -> dict[str, ToolSpec]:
         "mpirun": ToolSpec("mpirun", nix=f"{ref}#openmpi"),
         "juicefs": ToolSpec("juicefs", nix=f"{ref}#juicefs", version_cmd="version"),
         "geesefs": ToolSpec("geesefs", nix=f"{ref}#geesefs"),
-        "rbd": ToolSpec("rbd", order=["system"]),
+        "rbd": ToolSpec("rbd", nix=f"{ref}#ceph", order=["system", "nix"]),
         "tc": ToolSpec("tc", nix=f"{ref}#iproute2", version_cmd="-V", order=["system", "nix"]),
         # the stacks (stacks.py, ceph.py)
         "rustfs": ToolSpec("rustfs", nix=f"{ref}#rustfs"),
@@ -118,6 +120,42 @@ class Tools:
 @pytest.fixture(scope="session")
 def storage_tools(cprf: Cprf, pytestconfig: pytest.Config) -> Tools:
     return Tools(cprf, pytestconfig.getoption("sto_nixpkgs"))
+
+
+def _from_stack(st: Stack, ref: str, spec: dict[str, Any]) -> dict[str, Any]:
+    """What a target of this kind needs from its stack (the target's own keys win)."""
+    p = ref.upper().replace("-", "_")
+    ak, sk = env_names(ref)
+    first = st.members[0].name
+    kind = spec["kind"]
+    if (
+        kind == "rbd"
+    ):  # the cluster's config and admin keyring live on the first member; the kernel client speaks msgr2
+        return {
+            "host": first,
+            "conf": st.endpoints["conf"],
+            "keyring": st.endpoints["keyring"],
+            "pool": "rbd",
+            "map_opts": "ms_mode=prefer-crc",
+        }
+    if kind == "cephfs":
+        return {
+            "host": first,
+            "mons": st.endpoints["mons"].split(","),
+            "secret_env": f"CPRF_{p}_ADMIN_KEY",
+            "id": "admin",
+            "fs": "cfs",
+            "opts": "ms_mode=prefer-crc",
+        }
+    if kind == "weedmount":
+        return {"host": first, "filer": st.endpoints["filer"]}
+    return {
+        "endpoint": st.endpoints.get("s3", ""),
+        "access_key_env": ak,
+        "secret_key_env": sk,
+        "meta_url_env": f"CPRF_{p}_META",
+        "host": first,
+    }
 
 
 @pytest.fixture(scope="session")
@@ -166,16 +204,7 @@ def storage(
             if not isinstance(found, Stack):
                 out[name] = f"stack {ref} is not available: {found}"
                 continue
-            st = found
-            ak, sk = env_names(ref)
-            spec = {
-                "endpoint": st.endpoints.get("s3", ""),
-                "access_key_env": ak,
-                "secret_key_env": sk,
-                "meta_url_env": f"CPRF_{ref.upper().replace('-', '_')}_META",
-                "host": spec.get("host", st.members[0].name),
-                **spec,
-            }
+            spec = {**_from_stack(found, ref, spec), **spec}
         host = spec["host"]
         h = cprf.host(host)
         ctx = Ctx(
@@ -189,6 +218,10 @@ def storage(
         )
         try:
             built[name] = out[name] = BUILDERS[spec["kind"]](ctx, name, spec)
+            if ref:
+                out[name].info["stack"] = ref  # type: ignore[union-attr]
+            if "direct" in spec:  # e.g. false for FUSE mounts that refuse O_DIRECT
+                out[name].info["direct"] = bool(spec["direct"])  # type: ignore[union-attr]
         except Refused as e:
             out[name] = str(e)
     yield out

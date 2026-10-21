@@ -49,6 +49,12 @@ def ceph(st: Stack, spec: dict[str, Any]) -> None:
         "log_to_stderr = true\nerr_to_stderr = true\nlog_file = /dev/null\nmon_cluster_log_file = /dev/null\n"
         "bluestore_block_create = true\n"
         f"bluestore_block_size = {osd_gb << 30}\n"
+        # lifecycle (the cloud tier, tiering.py): one 'day' lasts this many seconds, and the window is the whole day
+        + (
+            f"rgw_lc_debug_interval = {int(spec['lc_debug_interval'])}\nrgw_lifecycle_work_time = 00:00-23:59\n"
+            if spec.get("lc_debug_interval")
+            else ""
+        )
     )
 
     # every daemon's own paths inside the run directory (never /var/lib/ceph or /run/ceph of the host)

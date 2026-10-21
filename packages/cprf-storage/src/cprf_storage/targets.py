@@ -224,9 +224,16 @@ def _ceph_conn(spec: dict[str, Any]) -> str:
     return " ".join(parts)
 
 
+def _kernel_module(ctx: Ctx, name: str) -> None:
+    """Load a kernel module now (instead of letting a tool autoload it), so the run unloads it again if it loaded it."""
+    if not ctx.host.exists(f"/sys/module/{name}"):
+        ctx.journal.step(f"modprobe {name}", f"modprobe -r {name} 2>/dev/null; true")
+
+
 def build_rbd(ctx: Ctx, name: str, spec: dict[str, Any]) -> Target:
     """A fresh RBD image in an existing pool, mapped by the kernel client; raw, or with a filesystem mounted."""
     h, j = ctx.host, ctx.journal
+    _kernel_module(ctx, "rbd")
     rbd = ctx.tool("rbd")
     conn = _ceph_conn(spec)
     img = f"{spec['pool']}/cprf-{ctx.run_id}"
@@ -235,7 +242,8 @@ def build_rbd(ctx: Ctx, name: str, spec: dict[str, Any]) -> Target:
     j.undo(f"{q(rbd)} {conn} rm {q(img)}")
     h.run(f"{q(rbd)} {conn} create --size {bytes_of(spec['size']) >> 20} {q(img)}")  # MiB
     j.undo(f"{q(rbd)} {conn} device unmap {q(img)}")
-    dev = h.sh(f"{q(rbd)} {conn} device map {q(img)}")
+    mopts = f" -o {q(spec['map_opts'])}" if spec.get("map_opts") else ""
+    dev = h.sh(f"{q(rbd)} {conn} device map{mopts} {q(img)}")
     info: dict[str, Any] = {"image": img, "device": dev, "cluster_conf": spec.get("conf", "")}
     if spec.get("mkfs"):
         mp = _mkfs_mount(ctx, name, dev, spec["mkfs"])
@@ -246,6 +254,7 @@ def build_rbd(ctx: Ctx, name: str, spec: dict[str, Any]) -> Target:
 def build_cephfs(ctx: Ctx, name: str, spec: dict[str, Any]) -> Target:
     """Kernel CephFS client mount of an existing file system; the work directory is fresh."""
     h, j = ctx.host, ctx.journal
+    _kernel_module(ctx, "ceph")
     key = ctx.secret(spec["secret_env"])
     mp = ctx.mountpoint(name)
     secf = f"{j.dir}/cephfs-{name}.secret"
@@ -253,8 +262,10 @@ def build_cephfs(ctx: Ctx, name: str, spec: dict[str, Any]) -> Target:
     r = h.run(f"umask 077 && printf '%s' {q(key)} > {q(secf)}", check=False)
     if r.rc != 0:
         raise RuntimeError(f"{h.name}: could not write the CephFS secret file")
-    opts = f"name={spec.get('id', 'admin')},secretfile={secf}" + (
-        f",mds_namespace={spec['fs']}" if "fs" in spec else ""
+    opts = (
+        f"name={spec.get('id', 'admin')},secretfile={secf}"
+        + (f",mds_namespace={spec['fs']}" if "fs" in spec else "")
+        + (f",{spec['opts']}" if spec.get("opts") else "")
     )
     j.undo(f"umount {q(mp)}")
     h.run(f"mount -t ceph {q(','.join(spec['mons']) + ':' + spec.get('subdir', '/'))} {q(mp)} -o {q(opts)}")
@@ -263,7 +274,26 @@ def build_cephfs(ctx: Ctx, name: str, spec: dict[str, Any]) -> Target:
     return Target(name, "cephfs", h, j, path=work, info=mount_info(h, mp))
 
 
+# --- SeaweedFS mount --------------------------------------------------------------------------------------------------------
+
+
+def build_weedmount(ctx: Ctx, name: str, spec: dict[str, Any]) -> Target:
+    """`weed mount` of a fresh directory of the filer (FUSE), as a transient unit; the undo stops it and unmounts."""
+    h, j = ctx.host, ctx.journal
+    mp = ctx.mountpoint(name)
+    unit = f"cprf-{ctx.run_id}-{name}-mount"
+    j.undo(_umount(mp))
+    j.step(
+        f"systemd-run --quiet --collect --unit={q(unit)} -- {q(ctx.tool('weed'))} mount -filer={q(spec['filer'])} "
+        f"-filer.path=/cprf-{ctx.run_id}-{name} -dirAutoCreate -dir={q(mp)} {' '.join(spec.get('mount_opts', []))}",
+        f"systemctl stop {q(unit)} 2>/dev/null; true",
+    )
+    h.run(f"for i in $(seq 1 100); do findmnt -n {q(mp)} >/dev/null && exit 0; sleep 0.1; done; exit 1")
+    return Target(name, "weedmount", h, j, path=mp, info={**mount_info(h, mp), "filer": spec["filer"]})
+
+
 BUILDERS: dict[str, Builder] = {
+    "weedmount": build_weedmount,
     "dir": build_dir,
     "block": build_block,
     "s3": build_s3,

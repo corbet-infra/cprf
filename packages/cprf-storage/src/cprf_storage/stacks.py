@@ -40,6 +40,12 @@ class Stack:
     endpoints: dict[str, str] = field(default_factory=dict)  # s3, filer, meta ... as the targets need them
     env: dict[str, str] = field(default_factory=dict)  # credentials for the targets (controller side only)
     units: dict[str, tuple[Member, str]] = field(default_factory=dict)  # role -> (member, systemd unit)
+    starts: dict[str, str] = field(
+        default_factory=dict
+    )  # role -> the command that starts it (again, after a kill)
+    binaries: dict[str, str] = field(
+        default_factory=dict
+    )  # role -> the program, as it appears in /proc/<pid>/cmdline
     info: dict[str, Any] = field(default_factory=dict)
 
     def main_pid(self, role: str) -> tuple[Host, int]:
@@ -68,18 +74,22 @@ def service(
     props = limits_of(spec) + ["Restart=no"]
     props += [f"EnvironmentFile={env_file}"] if env_file else []
     props += [f"WorkingDirectory={cwd}"] if cwd else []
+    props += [f"NetworkNamespacePath=/run/netns/{spec['netns']}"] if spec.get("netns") else []
+    start = f"systemd-run --quiet --collect --unit={q(unit)} {' '.join('-p ' + q(p) for p in props)} -- {cmd}"
     m.journal.step(
-        f"systemd-run --quiet --collect --unit={q(unit)} {' '.join('-p ' + q(p) for p in props)} -- {cmd}",
-        f"systemctl stop {q(unit)} 2>/dev/null; systemctl reset-failed {q(unit)} 2>/dev/null; true",
+        start, f"systemctl stop {q(unit)} 2>/dev/null; systemctl reset-failed {q(unit)} 2>/dev/null; true"
     )
     st.units[role] = (m, unit)
+    st.starts[role] = start
+    st.binaries[role] = cmd.split()[0].strip("'").rsplit("/", 1)[-1]
     return unit
 
 
-def wait_port(m: Member, port: int, timeout_s: int = 60) -> None:
-    """Until something listens on addr:port (no fixed wait: ready as soon as it is)."""
+def wait_port(m: Member, port: int, timeout_s: int = 60, netns: str = "") -> None:
+    """Until something listens on the port (no fixed wait: ready as soon as it is), in the host's or a namespace's stack."""
+    ns = f"ip netns exec {q(netns)} " if netns else ""
     r = m.host.run(
-        f"for i in $(seq 1 {timeout_s * 10}); do ss -Hltn 'sport = :{port}' | grep -q . && exit 0; sleep 0.1; done; exit 1",
+        f"for i in $(seq 1 {timeout_s * 10}); do {ns}ss -Hltn 'sport = :{port}' | grep -q . && exit 0; sleep 0.1; done; exit 1",
         check=False,
     )
     if r.rc != 0:
@@ -159,6 +169,7 @@ def seaweedfs(st: Stack, spec: dict[str, Any]) -> None:
             f"{weed(m)} master -ip={m.addr} -ip.bind={m.addr} -port=9333 -mdir={q(m.root + '/m')} -peers={masters} "
             f"-defaultReplication={repl} -volumeSizeLimitMB={int(spec.get('volume_mb', 1024))}",
             spec,
+            cwd=f"{m.root}/m",  # a master.toml here (the S3 backend of the cloud tier, tiering.py) is read at start
         )
     for m in st.members:
         wait_port(m, 9333)
@@ -200,24 +211,71 @@ def seaweedfs(st: Stack, spec: dict[str, Any]) -> None:
 
 
 # --- VersityGW (POSIX backend): the S3 gateway at home, here as a stand-in on one host ------------------------------------
+# With `shaped = { rate, delay, jitter, loss }` it runs behind a link like the one home has (5G): its own network namespace, a veth pair
+# with tc netem in both directions, reached through DNAT of <addr>:<port>. Only the traffic to and from this gateway is shaped; the
+# home link can be cut and restored (home_link) to test what a stack does while home is unreachable.
+
+HOME_IN, HOME_GW = "169.254.250.2", "169.254.250.1"
+
+
+def _netem(shaped: dict[str, Any], loss: str = "") -> str:
+    return (
+        f"netem rate {shaped.get('rate', '100mbit')} delay {shaped.get('delay', '25ms')} {shaped.get('jitter', '10ms')} "
+        f"loss {loss or shaped.get('loss', '0.1%')} limit {int(shaped.get('limit', 10000))}"
+    )
+
+
+def home_link(st: Stack, up: bool) -> None:
+    """Cut (100 % loss both ways) or restore the shaped home link of a versitygw stack."""
+    m = st.members[0]
+    ns, vh, vn = st.info["netns"], st.info["veth_host"], st.info["veth_ns"]
+    rule = _netem(st.info["shaped"]) if up else _netem(st.info["shaped"], loss="100%")
+    m.host.run(
+        f"tc qdisc change dev {vh} root {rule} && ip netns exec {ns} tc qdisc change dev {vn} root {rule}"
+    )
 
 
 def versitygw(st: Stack, spec: dict[str, Any]) -> None:
     ak, sk = _keys(st, st.name.upper().replace("-", "_"))
     m = st.members[0]
     port = int(spec.get("port", 7070))
+    vgw = q(m.tool("versitygw"))
     m.journal.step(f"mkdir -p {q(m.root)}/data")
     put_file(m.host, f"{m.root}/env", f"ROOT_ACCESS_KEY={ak}\nROOT_SECRET_KEY={sk}\n")
-    service(
-        st,
-        m,
-        "gateway",
-        f"{q(m.tool('versitygw'))} --port {m.addr}:{port} posix {q(m.root + '/data')}",
-        spec,
-        f"{m.root}/env",
-    )
-    wait_port(m, port)
     st.endpoints["s3"] = f"http://{m.addr}:{port}"
+    if "shaped" not in spec:
+        service(
+            st,
+            m,
+            "gateway",
+            f"{vgw} --port {m.addr}:{port} posix {q(m.root + '/data')}",
+            spec,
+            f"{m.root}/env",
+        )
+        wait_port(m, port)
+        return
+    short = m.journal.dir.rsplit("-", 1)[-1][:6]
+    ns, vh, vn = f"cprfhome{short}", f"cph{short}", f"cpn{short}"
+    j, shaped = m.journal, spec["shaped"]
+    j.step(f"ip netns add {ns}", f"ip netns del {ns} 2>/dev/null; true")
+    j.step(f"ip link add {vh} type veth peer name {vn} netns {ns}", f"ip link del {vh} 2>/dev/null; true")
+    j.step(
+        f"ip addr add {HOME_GW}/30 dev {vh} && ip link set {vh} up && tc qdisc add dev {vh} root {_netem(shaped)}"
+    )
+    j.step(
+        f"ip -n {ns} link set lo up && ip -n {ns} addr add {HOME_IN}/30 dev {vn} && ip -n {ns} link set {vn} up && "
+        f"ip -n {ns} route add default via {HOME_GW} && ip netns exec {ns} tc qdisc add dev {vn} root {_netem(shaped)}"
+    )
+    for chain in ("PREROUTING", "OUTPUT"):
+        rule = f"-d {m.addr} -p tcp --dport {port} -m comment --comment cprf-home -j DNAT --to-destination {HOME_IN}:{port}"
+        j.step(
+            f"iptables -w -t nat -I {chain} 1 {rule}",
+            f"iptables -w -t nat -D {chain} {rule} 2>/dev/null; true",
+        )
+    gw = f"{vgw} --port {HOME_IN}:{port} posix {q(m.root + '/data')}"
+    service(st, m, "gateway", gw, {**spec, "netns": ns}, f"{m.root}/env")
+    wait_port(m, port, netns=ns)
+    st.info |= {"netns": ns, "veth_host": vh, "veth_ns": vn, "shaped": shaped}
 
 
 # --- Valkey: a metadata engine (JuiceFS), AOF fsync every second as the production instances --------------------------

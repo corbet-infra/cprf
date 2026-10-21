@@ -11,10 +11,22 @@ from cprf.session import Cprf
 
 from cprf_storage.disrupt import Disruption
 from cprf_storage.integrity import AckLog, rows, store_for, verify_phase, write_phase
-from cprf_storage.model import Target
+from cprf_storage.model import Refused, Target
+from cprf_storage.stacks import Stack
 
 
-def _disruption(cprf: Cprf, spec: str) -> Disruption:
+def _disruption(cprf: Cprf, spec: str, stacks: dict[str, Stack | str], t: Target) -> Disruption | None:
+    """HOST:PID:EXPECTED[:RESTART], or stack:NAME:ROLE: the main PID of that daemon of the stack, killed (SIGKILL) and started again
+    with its own start command; it applies only to the targets on that stack."""
+    if spec.startswith("stack:"):
+        _, name, role = spec.split(":", 2)
+        if t.info.get("stack") != name:
+            return None
+        st = stacks.get(name)
+        if not isinstance(st, Stack):
+            raise Refused(f"stack {name} is not available: {st}")
+        victim, main = st.main_pid(role)
+        return Disruption(victim, main, st.binaries[role], st.starts[role], signal="KILL")
     host, pid, expect, *restart = spec.split(":", 3)
     return Disruption(cprf.host(host), int(pid), expect, restart[0] if restart else "")
 
@@ -23,6 +35,7 @@ def test_acked_writes_survive(
     cprf: Cprf,
     request: pytest.FixtureRequest,
     storage: dict[str, Target | str],
+    storage_stacks: dict[str, Stack | str],
     target_label: str,
     tmp_path_factory: pytest.TempPathFactory,
 ) -> None:
@@ -36,18 +49,20 @@ def test_acked_writes_survive(
     )
     store = store_for(t, sync=cfg.getoption("sto_integrity_sync"))
     kill = cfg.getoption("sto_kill")
+    disruption = _disruption(cprf, kill, storage_stacks, t) if kill else None
     run = write_phase(
         store,
         log,
         cfg.getoption("sto_integrity_count"),
-        _disruption(cprf, kill) if kill else None,
+        disruption,
         cfg.getoption("sto_kill_after"),
     )
     res = rows(len(log.read()), verify_phase(store, log))
     res.extra |= {
         "integrity_sync": cfg.getoption("sto_integrity_sync"),
         "integrity_failed_writes": run.failed,
-        "disrupted": bool(kill),
+        "disrupted": disruption is not None,
+        "disruption": kill if disruption is not None else "",
     }
     for row in res.rows:
         cprf.record(request, row.metric, row.value, row.unit, **t.meta(), **res.extra)
