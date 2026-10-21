@@ -1,0 +1,14 @@
+; Random write, 4 KiB blocks. Variables FILENAME SIZE RUNTIME RAMP IOENGINE DIRECT IODEPTH come from the environment (fio expands them).
+[global]
+ioengine=${IOENGINE}
+direct=${DIRECT}
+filename=${FILENAME}
+size=${SIZE}
+runtime=${RUNTIME}
+ramp_time=${RAMP}
+time_based=1
+group_reporting=1
+[randwrite4k]
+rw=randwrite
+bs=4k
+iodepth=${IODEPTH}

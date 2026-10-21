@@ -1,0 +1,15 @@
+; Random read/write mix (70/30), 4 KiB blocks. Variables come from the environment (fio expands them).
+[global]
+ioengine=${IOENGINE}
+direct=${DIRECT}
+filename=${FILENAME}
+size=${SIZE}
+runtime=${RUNTIME}
+ramp_time=${RAMP}
+time_based=1
+group_reporting=1
+[randrw4k]
+rw=randrw
+bs=4k
+iodepth=${IODEPTH}
+rwmixread=70

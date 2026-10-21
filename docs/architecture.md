@@ -32,3 +32,16 @@ Hosts, suites, thresholds and site firewall rules of a deployment live in that d
 ## Inventory keys (per host)
 
 `spec` (any testinfra backend spec), `backend_args` (passed to testinfra, e.g. ssh options), `nic_map` (logical NIC name -> device on this host), `addr` (logical NIC name -> address to use as tunnel endpoint instead of the discovered one), `tool_paths` (tool name -> path, when the inventory delivers a tool itself), `snapshot_ignore` (regexes of lines the verify-clean diff skips, e.g. an overlay network that keeps changing its routes), `state_dir` (journal directory on that host, default `/run/cprf`), `behind_nat` (WireGuard: never an endpoint, persistent keepalive), `labels` (copied into every sample), `fw_open` (list of `[do, undo]` shell templates with `{peer}`, journaled).
+
+`spec` (any testinfra backend spec), `backend_args` (passed to testinfra, e.g. ssh options), `nic_map` (logical NIC name -> device on this host), `addr` (logical NIC name -> address to use as tunnel endpoint instead of the discovered one), `tool_paths` (tool name -> path, when the inventory delivers a tool itself), `state_dir` (journal directory on that host, default `/run/cprf`), `behind_nat` (WireGuard: never an endpoint, persistent keepalive), `labels` (copied into every sample), `fw_open` (list of `[do, undo]` shell templates with `{peer}`, journaled).
+
+## Storage (cprf-storage)
+
+| Own part | Why no existing framework covers it |
+|---|---|
+| `cprf_storage.targets` | targets brought up and taken down again from a crash through the journal: directory, block (loop or scratch device), S3 bucket per run, JuiceFS, GeeseFS, RBD, CephFS. Safety rules live here: never reuse an existing bucket/volume/image/loop file, never touch a mounted or data-holding device unless named scratch, mountpoints outside the journal directory so its `rm -rf` can never reach a mounted file system, credentials only in a 0600 file in the run directory (never in a journal line) |
+| `cprf_storage.netem` | journaled `tc netem` wrapper (rate, delay, jitter, loss), usable by any package |
+| `cprf_storage.integrity` | acked-write integrity: no ready-made engine logs acknowledgements on a machine that survives the target. The ack (path, sha256, size) is appended and fsynced on the controller only after fsync/O_DIRECT returned or the S3 PUT answered 200; verify later classifies each ack as ok, missing, truncated or corrupt |
+| `cprf_storage.disrupt` | signals one exact PID after matching its command line in the same shell command (no kill by name), optional restart command; `write_phase` fires it in a thread after N acks while writes continue |
+
+Adopted engines: fio (JSON), warp (`--json`), IOR (`-O summaryFormat=JSON`), mdtest (text summary), `juicefs bench` (text table). Cells use the core's profile, convergence and pre-run background check (CPU busy per vCPU); fio uses O_DIRECT because dropping the page cache is a host-wide switch.

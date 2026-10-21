@@ -1,0 +1,13 @@
+; Small synchronous writes, an fsync after every write: the commit-latency job (database and journal style). Variables come from the environment.
+[global]
+ioengine=sync
+direct=0
+filename=${FILENAME}
+size=${SIZE}
+runtime=${RUNTIME}
+ramp_time=${RAMP}
+time_based=1
+[fsync4k]
+rw=write
+bs=4k
+fsync=1

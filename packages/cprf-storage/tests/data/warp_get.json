@@ -1,0 +1,191 @@
+{
+ "v": 2,
+ "commandline": "warp get (redacted)",
+ "final": true,
+ "total": {
+  "Title": "Total (Final)",
+  "total_requests": 58161,
+  "total_objects": 58161,
+  "total_errors": 0,
+  "total_bytes": 3811639296,
+  "concurrency": 4,
+  "start_time": "2026-10-21T09:33:34.47726198+02:00",
+  "end_time": "2026-10-21T09:33:42.477039864+02:00",
+  "first_errors": null,
+  "hosts": [
+   "http://127.0.0.1:13900"
+  ],
+  "clients": [
+   "sOwZ"
+  ],
+  "throughput": {
+   "start_time": "2026-10-21T09:33:36+02:00",
+   "end_time": "2026-10-21T09:33:45+02:00",
+   "segmented": {
+    "fastest_start": "2026-10-21T09:33:34+02:00",
+    "median_start": "2026-10-21T09:33:37+02:00",
+    "slowest_start": "2026-10-21T09:33:36+02:00",
+    "sorted_by": "ops",
+    "segment_duration_millis": 1000,
+    "fastest_bps": 499173895,
+    "fastest_ops": 7616.79,
+    "median_bps": 481111964,
+    "median_ops": 7341.19,
+    "slowest_bps": 446971494,
+    "slowest_ops": 6820.24
+   },
+   "errors": 0,
+   "measure_duration_millis": 5000,
+   "bytes": 2370368728.8340926,
+   "objects": 36168.95643362568,
+   "ops": 36171
+  },
+  "throughput_by_host": {
+   "http://127.0.0.1:13900": {
+    "start_time": "2026-10-21T09:33:34.47726198+02:00",
+    "end_time": "2026-10-21T09:33:42.477039864+02:00",
+    "errors": 0,
+    "measure_duration_millis": 7999,
+    "bytes": 3811639296,
+    "objects": 58161,
+    "ops": 58161
+   }
+  },
+  "throughput_by_client": {
+   "sOwZ": {
+    "start_time": "2026-10-21T09:33:34.47726198+02:00",
+    "end_time": "2026-10-21T09:33:42.477039864+02:00",
+    "errors": 0,
+    "measure_duration_millis": 7999,
+    "bytes": 3811639296,
+    "objects": 58161,
+    "ops": 58161
+   }
+  },
+  "requests_by_client": {
+   "sOwZ": [
+    {
+     "start_time": "2026-10-21T09:33:34+02:00",
+     "end_time": "2026-10-21T09:33:44+02:00",
+     "single_sized_requests": {
+      "first_byte": {
+       "average_millis": 0.530823,
+       "fastest_millis": 0.34546,
+       "p25_millis": 0.462714,
+       "median_millis": 0.500206,
+       "p75_millis": 0.55967,
+       "p90_millis": 0.639492,
+       "p99_millis": 0.969743,
+       "slowest_millis": 9.463055,
+       "std_dev_millis": 0.171197
+      },
+      "dur_median_millis": 0.516858,
+      "fastest_millis": 0.358966,
+      "slowest_millis": 9.49231,
+      "std_dev_millis": 0.173997,
+      "dur_99_millis": 1.000542,
+      "dur_90_millis": 0.6596,
+      "dur_avg_millis": 0.548367,
+      "requests": 58161,
+      "obj_size": 65536,
+      "merged_entries": 1
+     }
+    }
+   ]
+  }
+ },
+ "by_op_type": {
+  "GET": {
+   "Title": "Operation: GET (Final)",
+   "total_requests": 58161,
+   "total_objects": 58161,
+   "total_errors": 0,
+   "total_bytes": 3811639296,
+   "concurrency": 4,
+   "start_time": "2026-10-21T09:33:34.47726198+02:00",
+   "end_time": "2026-10-21T09:33:42.477039864+02:00",
+   "first_errors": null,
+   "hosts": [
+    "http://127.0.0.1:13900"
+   ],
+   "clients": [
+    "sOwZ"
+   ],
+   "throughput": {
+    "start_time": "2026-10-21T09:33:36+02:00",
+    "end_time": "2026-10-21T09:33:45+02:00",
+    "segmented": {
+     "fastest_start": "2026-10-21T09:33:34+02:00",
+     "median_start": "2026-10-21T09:33:37+02:00",
+     "slowest_start": "2026-10-21T09:33:36+02:00",
+     "sorted_by": "ops",
+     "segment_duration_millis": 1000,
+     "fastest_bps": 499173895,
+     "fastest_ops": 7616.79,
+     "median_bps": 481111964,
+     "median_ops": 7341.19,
+     "slowest_bps": 446971494,
+     "slowest_ops": 6820.24
+    },
+    "errors": 0,
+    "measure_duration_millis": 5000,
+    "bytes": 2370368728.8340926,
+    "objects": 36168.95643362568,
+    "ops": 36171
+   },
+   "throughput_by_host": {
+    "http://127.0.0.1:13900": {
+     "start_time": "2026-10-21T09:33:34.47726198+02:00",
+     "end_time": "2026-10-21T09:33:42.477039864+02:00",
+     "errors": 0,
+     "measure_duration_millis": 7999,
+     "bytes": 3811639296,
+     "objects": 58161,
+     "ops": 58161
+    }
+   },
+   "throughput_by_client": {
+    "sOwZ": {
+     "start_time": "2026-10-21T09:33:34.47726198+02:00",
+     "end_time": "2026-10-21T09:33:42.477039864+02:00",
+     "errors": 0,
+     "measure_duration_millis": 7999,
+     "bytes": 3811639296,
+     "objects": 58161,
+     "ops": 58161
+    }
+   },
+   "requests_by_client": {
+    "sOwZ": [
+     {
+      "start_time": "2026-10-21T09:33:34+02:00",
+      "end_time": "2026-10-21T09:33:44+02:00",
+      "single_sized_requests": {
+       "first_byte": {
+        "average_millis": 0.530823,
+        "fastest_millis": 0.34546,
+        "p25_millis": 0.462714,
+        "median_millis": 0.500206,
+        "p75_millis": 0.55967,
+        "p90_millis": 0.639492,
+        "p99_millis": 0.969743,
+        "slowest_millis": 9.463055,
+        "std_dev_millis": 0.171197
+       },
+       "dur_median_millis": 0.516858,
+       "fastest_millis": 0.358966,
+       "slowest_millis": 9.49231,
+       "std_dev_millis": 0.173997,
+       "dur_99_millis": 1.000542,
+       "dur_90_millis": 0.6596,
+       "dur_avg_millis": 0.548367,
+       "requests": 58161,
+       "obj_size": 65536,
+       "merged_entries": 1
+      }
+     }
+    ]
+   }
+  }
+ }
+}
