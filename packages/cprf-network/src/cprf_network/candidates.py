@@ -222,7 +222,35 @@ def ipv6_node64(a: Node, b: Node, spec: Spec, idx: int) -> Candidate:
     return Candidate(spec, idx, [addrs[2]], client_ns=ns, server_ns=ns, family=6)
 
 
+MPTCP_PORT = 5301
+
+
+def mptcp(a: Node, b: Node, spec: Spec, idx: int) -> Candidate:
+    """One TCP connection over both NICs: the in-kernel path manager; B signals its second address, A opens a subflow from
+    its second address. The connection starts on the first NIC; MPTCP spreads it over both."""
+    if len(a.nics) < 2:
+        raise Infeasible("mptcp needs two NICs on the link")
+    first, second = a.nics[0], a.nics[1]
+    for n in (a, b):
+        if n.host.sh("sysctl -n net.mptcp.enabled 2>/dev/null") != "1":
+            raise Infeasible(f"{n.host.name}: net.mptcp.enabled is not 1")
+        prev = n.host.sh("ip mptcp limits show").replace("subflows", "subflow")
+        n.step("ip mptcp limits set subflow 4 add_addr_accepted 4", f"ip mptcp limits set {prev}")
+    eid = 200 + idx
+    b.step(
+        f"ip mptcp endpoint add {b.addr[second]} dev {b.d(second)} signal id {eid}",
+        f"ip mptcp endpoint delete id {eid}",
+    )
+    a.step(
+        f"ip mptcp endpoint add {a.addr[second]} dev {a.d(second)} subflow id {eid}",
+        f"ip mptcp endpoint delete id {eid}",
+    )
+    b.daemon("iperf3-mptcp", f"{b.tool('iperf3')} -s -p {MPTCP_PORT} -m", "iperf3")
+    return Candidate(spec, idx, [b.addr[first]], mptcp=True)
+
+
 NS_BUILDERS: dict[str, Callable[[Node, Node, Spec, int], Candidate]] = {
     "snat": snat,
     "ipv6-node64": ipv6_node64,
+    "mptcp": mptcp,
 }
