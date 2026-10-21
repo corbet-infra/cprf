@@ -90,8 +90,13 @@ def test_plugin_end_to_end(pytester: pytest.Pytester, tmp_path: Path) -> None:
     rows = [json.loads(line) for line in res.read_text().splitlines()]
     assert [x["metric"] for x in rows].count("m") == 3
     m = rows[0]["metadata"]
-    assert {"run_id", "test_id", "test_version", "commit", "repetition", "discarded", "host_facts"} <= set(m)
+    assert {"run_id", "test_id", "test_version", "revisions", "repetition", "discarded", "host_facts"} <= set(
+        m
+    )
     assert (tmp_path / "log").exists()  # teardown replayed
+    (man,) = [x["metadata"] for x in rows if x["metric"] == "manifest"]
+    assert man["hosts"]["t"]["kernel"] and man["revisions"]["cprf"].startswith("0.")
+    assert man["run_id"] == m["run_id"] and m["revisions"] == man["revisions"]
     assert not (tmp_path / "locks" / "site").exists()  # lock released
     assert aggregate(res)[0]["n"] == 3
 

@@ -30,7 +30,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     g.addoption("--net-streams", type=int, default=8)
     g.addoption("--net-tests", default="tcp_nup,tcp_ndown,rrul,lat", help="cells to run, comma separated")
     g.addoption(
-        "--net-tuning", default="", help="host tuning for the whole run, comma separated: bbr, udpgro"
+        "--net-tuning", default="", help="host tuning for the whole run, comma separated: cc:<algorithm> (cubic, bbr ...), udpgro"
     )
     g.addoption(
         "--net-nixpkgs",
@@ -46,7 +46,7 @@ def _specs(config: pytest.Config) -> list[Spec]:
 def _tools(ref: str) -> dict[str, ToolSpec]:
     return {
         "iperf3": ToolSpec("iperf3", nix=f"{ref}#iperf3"),
-        "netserver": ToolSpec("netserver", nix=f"{ref}#netperf"),
+        "netserver": ToolSpec("netserver", nix=f"{ref}#netperf", version_cmd="-V"),
         "sockperf": ToolSpec("sockperf", nix=f"{ref}#sockperf"),
         "flent": ToolSpec("flent", nix=f"{ref}#flent"),
         "wg": ToolSpec("wg", nix=f"{ref}#wireguard-tools"),
@@ -75,6 +75,14 @@ def _node(c: Cprf, name: str, role: int, nics: list[str], ref: str) -> Node:
         node.tools[key] = pinned.get(key) or c.tool(name, spec).path
     node.tools["netperf_bin"] = node.tools["netserver"].rsplit("/", 1)[0]
     node.tools["ping_bin"] = node.tools["ping"].rsplit("/", 1)[0]
+    et = node.tool("ethtool")
+    c.add_facts(
+        name,
+        {
+            f"offload.{n}": h.sh(f"{et} -k {node.d(n)} | awk -F': ' '/: on/{{printf \"%s \", $1}}'")
+            for n in nics
+        },
+    )
     return node
 
 
@@ -87,10 +95,11 @@ def _firewall(me: Node, peer: Node) -> None:
 
 def _tune(n: Node, name: str) -> None:
     """A host setting for the whole run; the previous value is read first and restored by the journal."""
-    if name == "bbr":
+    if name.startswith("cc:"):  # congestion control, e.g. cc:cubic or cc:bbr (record the host's own value in the manifest)
+        cc = shlex.quote(name[3:])
         prev = n.host.sh("sysctl -n net.ipv4.tcp_congestion_control")
         n.step(
-            "modprobe tcp_bbr 2>/dev/null; sysctl -qw net.ipv4.tcp_congestion_control=bbr",
+            f"modprobe tcp_{cc} 2>/dev/null; sysctl -qw net.ipv4.tcp_congestion_control={cc}",
             f"sysctl -qw net.ipv4.tcp_congestion_control={prev}",
         )
     elif name == "udpgro":
@@ -103,7 +112,7 @@ def _tune(n: Node, name: str) -> None:
                     f"{et} -K {n.d(nic)} rx-udp-gro-forwarding {prev}",
                 )
     else:
-        raise pytest.UsageError(f"unknown --net-tuning {name!r} (bbr, udpgro)")
+        raise pytest.UsageError(f"unknown --net-tuning {name!r} (cc:<algorithm>, udpgro)")
 
 
 @pytest.fixture(scope="session")

@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from cprf import report, results
 from cprf.host import Host, Result
-from cprf.journal import Journal
+from cprf.journal import Journal, split_step
 from cprf_storage import integrity as integ
 from cprf_storage import netem
 from cprf_storage.disrupt import Disruption
@@ -32,7 +32,7 @@ class FakeHost(Host):
         self.answers = {"swapon": (1, ""), "test -e /var/tmp": (1, ""), **(answers or {})}
 
     def run(self, cmd: str, check: bool = True) -> Result:
-        self.cmds.append(cmd)
+        self.cmds += split_step(cmd)
         for key, (rc, out) in self.answers.items():
             if key in cmd:
                 return Result(rc, out, "")

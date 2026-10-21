@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 from cprf.host import Host, Result
-from cprf.journal import Journal
+from cprf.journal import Journal, split_step
 from cprf_network import collect, workloads
 from cprf_network.candidates import ADDERS, open_group, plain, select, snat
 from cprf_network.model import Infeasible, Node, Spec
@@ -24,7 +24,7 @@ class FakeHost(Host):
         self.forwarding = forwarding
 
     def run(self, cmd: str, check: bool = True) -> Result:
-        self.cmds.append(cmd)
+        self.cmds += split_step(cmd)
         out = (
             "PUBKEY"
             if "wg pubkey" in cmd or "pubkey <" in cmd
@@ -224,7 +224,7 @@ def test_suite_matrix_rotation_and_dynamic_repetitions(pytester: pytest.Pytester
     for c in cells:
         assert len([x for x in thr if x["metadata"]["cell"] == c]) == 3
     assert not [x for x in rows if x["metadata"].get("candidate") == "snat:1:ens18"]
-    order = []
+    order: list[str] = []
     for x in thr:
         if not order or order[-1] != x["metadata"]["candidate"]:
             order.append(x["metadata"]["candidate"])

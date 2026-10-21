@@ -18,6 +18,9 @@ COMMANDS: dict[str, str] = {
     "xfrm": "ip xfrm state; ip xfrm policy",
     "nft": "nft list ruleset 2>/dev/null",
     "iptables": "iptables-save 2>/dev/null",
+    "qdisc": "tc qdisc show",
+    "mptcp": "ip mptcp limits show 2>/dev/null; ip mptcp endpoint show 2>/dev/null",
+    "sysctl": "sysctl net.ipv4.tcp_congestion_control net.ipv4.ip_forward 2>/dev/null",
     "mounts": "cat /proc/mounts",
     "procs": "ps -eo comm,args | grep -E '^(iperf3|netserver|sockperf|wireguard-go|charon|flent|fio|warp) ' | sort",
 }

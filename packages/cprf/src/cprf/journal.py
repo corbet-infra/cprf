@@ -4,6 +4,7 @@ Every setup step appends its undo command FIRST, then runs; replay runs the undo
 
 from __future__ import annotations
 
+import re
 import shlex
 
 from cprf.host import Host
@@ -24,8 +25,9 @@ class Journal:
         self.host.run(f"printf '%s\n' {shlex.quote(cmd)} >> {shlex.quote(self.file)}")
 
     def step(self, do: str, undo: str | None = None, check: bool = True) -> str:
+        """One round trip: the undo is appended first, and the step runs only if that append succeeded."""
         if undo:
-            self.undo(undo)
+            do = f"printf '%s\n' {shlex.quote(undo)} >> {shlex.quote(self.file)} && {{\n{do}\n}}"
         return self.host.run(do, check=check).out
 
     def mark(self) -> int:
@@ -48,6 +50,15 @@ class Journal:
             f"rm -rf {shlex.quote(self.dir)}",
             check=False,
         )
+
+
+_STEP = re.compile(r"(printf '%s\n' .*? >> \S+) && \{\n(.*)\n\}", re.S)
+
+
+def split_step(cmd: str) -> list[str]:
+    """[undo registration, step] for a command made by Journal.step, [cmd] otherwise (for fake hosts in tests)."""
+    m = _STEP.fullmatch(cmd)
+    return [m.group(1), m.group(2)] if m else [cmd]
 
 
 def leftovers(host: Host, state_dir: str = STATE_DIR) -> list[str]:

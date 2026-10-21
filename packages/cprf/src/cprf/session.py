@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+import cprf
 from cprf import snapshot
 from cprf.host import Host
 from cprf.journal import Journal
@@ -23,6 +24,22 @@ from cprf.lock import SiteLock
 from cprf.results import Sample, Sink
 from cprf.tools import Resolved, ToolSpec, resolve
 from cprf.validity import PROFILES, Profile
+
+
+def _git_rev(path: Path, scope: str = ":/") -> str:
+    """Short commit of the repository that contains `path`, '+dirty' when `scope` (default: the whole repository) has uncommitted
+    changes; 'unknown' outside git."""
+    try:
+        git = ["git", "-C", str(path)]
+        rev = subprocess.run(
+            [*git, "rev-parse", "--short", "HEAD"], capture_output=True, text=True, check=True
+        )
+        dirty = subprocess.run(
+            [*git, "status", "--porcelain", "--", scope], capture_output=True, text=True, check=True
+        )
+        return rev.stdout.strip() + ("+dirty" if dirty.stdout.strip() else "")
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return "unknown"
 
 
 class Cprf:
@@ -51,25 +68,37 @@ class Cprf:
             owner = o("cprf_owner") or "cprf"
             self.lock = SiteLock(Path(o("cprf_lock_dir")), o("cprf_lock"), owner)
             self.lock.take()
-        self.commit = self._commit()
+        # what produced the numbers: cprf itself (its version and the commit of its source tree) and the configuration
+        # (the repository that holds the inventory); plugins add their own entries
+        inv = o("cprf_inventory")
+        self.revisions: dict[str, str] = {
+            "cprf": f"{cprf.__version__}@{_git_rev(Path(cprf.__file__).parent)}",
+            "config": _git_rev(Path(inv).resolve().parent, ".") if inv else "none",
+        }
+        # host -> facts a plugin reads after its tools exist (offloads ...)
+        self.extra_facts: dict[str, dict[str, str]] = {}
 
-    def _commit(self) -> str:
-        try:
-            rev = subprocess.run(
-                ["git", "-C", str(self.rootpath), "rev-parse", "--short", "HEAD"],
-                capture_output=True,
-                text=True,
-                check=True,
-            ).stdout.strip()
-            dirty = subprocess.run(
-                ["git", "-C", str(self.rootpath), "status", "--porcelain"],
-                capture_output=True,
-                text=True,
-                check=True,
-            ).stdout.strip()
-            return rev + ("+dirty" if dirty else "")
-        except (subprocess.CalledProcessError, FileNotFoundError):
-            return "unknown"
+    def add_facts(self, host: str, facts: dict[str, str]) -> None:
+        self.extra_facts.setdefault(host, {}).update(facts)
+
+    def manifest(self) -> Sample:
+        """One row per run with everything needed to reproduce it; the samples carry only hashes and the revisions."""
+        return Sample(
+            "manifest",
+            1.0,
+            "row",
+            {
+                "run_id": self.run_id,
+                "revisions": self.revisions,
+                "profile": dataclasses.asdict(self.profile),
+                "hosts": {
+                    n: {**h.facts(), **self.extra_facts.get(n, {}), "spec": h.spec}
+                    for n, h in self.hosts.items()
+                },
+                "host_facts": self.facts_hash,
+                "tools": self.tools,
+            },
+        )
 
     def host(self, name: str) -> Host:
         if name not in self.hosts:
@@ -92,7 +121,12 @@ class Cprf:
 
     def tool(self, host: str, spec: ToolSpec) -> Resolved:
         r = resolve(self.host(host), spec, self.journals[host])
-        self.tools[f"{host}:{spec.name}"] = {"version": r.version, "sha256": r.sha256, "provider": r.provider}
+        self.tools[f"{host}:{spec.name}"] = {
+            "version": r.version,
+            "path": r.path,
+            "sha256": r.sha256,
+            "provider": r.provider,
+        }
         return r
 
     def meta(self, request: pytest.FixtureRequest, **extra: Any) -> dict[str, Any]:
@@ -108,7 +142,7 @@ class Cprf:
             "test_version": hashlib.sha256(
                 (src + json.dumps(params, sort_keys=True, default=str)).encode()
             ).hexdigest()[:12],
-            "commit": self.commit,
+            "revisions": self.revisions,
             "profile": self.profile.name,
             "seed": request.config.getoption("randomly_seed", None),
             "tools": self.tools,
@@ -131,6 +165,8 @@ class Cprf:
     def finish(self) -> None:
         """Teardown (unless --keep), verify-clean, release the lock. Called from the fixture finalizer, whatever happened."""
         try:
+            if self.hosts:
+                self.sink.add(self.manifest())
             if not self.keep:
                 for j in self.journals.values():
                     j.replay()

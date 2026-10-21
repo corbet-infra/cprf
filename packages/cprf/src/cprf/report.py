@@ -15,7 +15,7 @@ from cprf.results import read
 def aggregate(path: Path) -> list[dict[str, object]]:
     groups: dict[tuple[str, str, str], list[tuple[float, bool]]] = defaultdict(list)
     for s in read(path):
-        if s.metric == "verify_clean":
+        if s.metric in ("verify_clean", "manifest"):
             continue
         groups[(str(s.metadata.get("cell", "")), s.metric, s.unit)].append(
             (s.value, bool(s.metadata.get("discarded")))
