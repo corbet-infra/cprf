@@ -164,7 +164,7 @@ def test_suite_matrix_rotation_and_dynamic_repetitions(pytester: pytest.Pytester
     thr = [x for x in rows if x["metric"] == "throughput"]
     # identical values converge at n_min = 3: no more than 3 per cell, both directions and both candidates
     cells = {x["metadata"]["cell"] for x in thr}
-    assert len(cells) == 4
+    assert len(cells) == 6  # per candidate: nup, ndown, rrul (rrul now records throughput too)
     for c in cells:
         assert len([x for x in thr if x["metadata"]["cell"] == c]) == 3
     assert not [x for x in rows if x["metadata"].get("candidate") == "snat:1:ens18"]
@@ -178,3 +178,33 @@ def test_wireguard_behind_nat_is_initiator_only() -> None:
     b_set = next(c for c in b.host.cmds if " set " in c and "allowed-ips" in c)  # type: ignore[attr-defined]
     assert "endpoint" in a_set and "persistent-keepalive 5" in a_set
     assert "endpoint" not in b_set and "keepalive" not in b_set
+
+
+def test_tunnel_addresses_are_unique_and_valid() -> None:
+    import ipaddress
+
+    from cprf_network.candidates import _tun_ip
+
+    seen = set()
+    for idx in range(1, 40):
+        for t in range(1, 17):
+            for role in (1, 2):
+                ip = ipaddress.ip_address(_tun_ip(idx, t, role))
+                assert ip not in seen
+                seen.add(ip)
+            a, b = (
+                ipaddress.ip_interface(_tun_ip(idx, t, 1) + "/30"),
+                ipaddress.ip_interface(_tun_ip(idx, t, 2) + "/30"),
+            )
+            assert a.network == b.network
+    assert all(str(i).startswith("10.241.") for i in seen)
+
+
+def test_flent_parse_rrul_both_directions() -> None:
+    j = {
+        "x_values": [0, 1, 2, 3, 4],
+        "results": {"TCP upload sum": [None, 10, 10, 10, 10], "TCP download sum": [None, 5, 5, 5, 5]},
+        "raw_values": {},
+    }
+    r = workloads.flent_parse(json.dumps(j), "both", 1.0)
+    assert (r["up"], r["down"], r["mbit"]) == (10.0, 5.0, 15.0)

@@ -32,7 +32,7 @@ def test_cell(
         pytest.skip("not selected by --net-tests")
     if p.name == "quick" and test not in QUICK:
         pytest.skip("not in the quick profile")
-    metric = "throughput" if test in ("tcp_nup", "tcp_ndown") else "latency_p99_us"
+    metric = "throughput" if test in ("tcp_nup", "tcp_ndown", "rrul") else "latency_p99_us"
     cell = cprf.meta(request)["cell"]
     if converged(cprf.sink.valid(cell, metric), p):
         pytest.skip("converged")
@@ -46,8 +46,11 @@ def test_cell(
             "reason": r.reason,
             "attempt": attempt,
         }
-        if test in ("tcp_nup", "tcp_ndown"):
-            cprf.record(request, "throughput", r.gbps, "Gbit/s", **extra)
+        if test in ("tcp_nup", "tcp_ndown", "rrul"):
+            cprf.record(request, "throughput", r.gbps, "Gbit/s", **extra)  # rrul: upload + download together
+            if test == "rrul":
+                cprf.record(request, "throughput_up", r.gbps_up, "Gbit/s", **extra)
+                cprf.record(request, "throughput_down", r.gbps_down, "Gbit/s", **extra)
             cprf.record(request, "cpu_per_gb", r.cpu_s_gb, "CPU-s/GB", **extra)
         for k, v in r.lat.items():
             cprf.record(request, f"latency_{k}", v, "us" if k.endswith("_us") else "ms", **extra)

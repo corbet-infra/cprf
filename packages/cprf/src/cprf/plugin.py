@@ -21,7 +21,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     g.addoption(
         "--cprf-profile",
         default="decide",
-        choices=["quick", "decide"],
+        choices=["quick", "decide", "fast"],
         help="quick: n=1, 5 s; decide: the validity rules",
     )
     g.addoption(

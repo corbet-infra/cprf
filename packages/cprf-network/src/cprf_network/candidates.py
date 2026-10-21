@@ -10,7 +10,8 @@ from cprf_network.model import Candidate, Infeasible, Node, Spec, nics_of
 
 
 def _tun_ip(idx: int, t: int, role: int) -> str:
-    return f"10.241.{idx * 16 + t}.{role}"
+    k = idx * 16 + t  # one /30 per tunnel inside 10.241.0.0/16
+    return f"10.241.{k // 64}.{(k % 64) * 4 + role}"
 
 
 def _nic_for(t: int, nics: list[str]) -> str:
@@ -28,7 +29,7 @@ def _pair(a: Node, b: Node, spec: Spec) -> list[tuple[int, str, str, str]]:
 
 
 def _inner_up(n: Node, dev: str, idx: int, t: int, mtu: int = 1420) -> None:
-    n.step(f"ip addr add {_tun_ip(idx, t, n.role)}/24 dev {dev} && ip link set {dev} mtu {mtu} up")
+    n.step(f"ip addr add {_tun_ip(idx, t, n.role)}/30 dev {dev} && ip link set {dev} mtu {mtu} up")
 
 
 def _targets(

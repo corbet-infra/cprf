@@ -2,7 +2,7 @@
 # The quick profile end to end for every v0 candidate; then assert the results and the cleanliness of both targets.
 PYT = (
     "PYTHONPATH=/root/w/pkg/packages/cprf/src:/root/w/pkg/packages/cprf-network/src pytest -p cprf.plugin -p cprf_network.plugin --pyargs cprf_network.suites.throughput -p no:cacheprovider "
-    "--cprf-inventory /root/w/inv.toml --cprf-profile quick --cprf-results /root/w/quick.jsonl --cprf-lock site "
+    "--cprf-inventory /root/w/inv.toml --cprf-profile fast --net-tests rrul,lat --cprf-results /root/w/quick.jsonl --cprf-lock site "
     "--cprf-lock-dir /root/w/locks --cprf-owner T --cprf-state-dir /run/cprf --net-a a --net-b b --net-nics eth1,eth2 "
     "--net-candidates plain::both,geneve:1:both,kernel-wg:2:both,wireguard-go:2:both,ipsec:2:both,snat::eth1 "
     "--randomly-seed=1 -q -rs"

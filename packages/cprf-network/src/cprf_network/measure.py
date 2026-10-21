@@ -12,8 +12,6 @@ from cprf.validity import Profile, background_ok
 from cprf_network import collect, workloads
 from cprf_network.model import Candidate, Node
 
-SKIP = 2
-
 
 @dataclass
 class Link:
@@ -33,6 +31,8 @@ class Run:
     wire_gbps: dict[str, float] = field(default_factory=dict)
     lat: dict[str, float] = field(default_factory=dict)
     retr: float = 0.0
+    gbps_up: float = 0.0
+    gbps_down: float = 0.0
     bg_busy: float = 0.0
     bg_mbit: float = 0.0
 
@@ -51,11 +51,11 @@ def run_once(link: Link, cand: Candidate, test: str, streams: int, p: Profile) -
         bg_mbit = max(collect.nic_mbit(d, p.bg_seconds) for d in bgs)
         idle = [collect.cpu_seconds(d) / p.bg_seconds for d in bgs]
         # 2. the load plus samplers inside it
-        win = dur - SKIP - 2
-        sa = ex.submit(collect.sample, a, [a.d(x) for x in nics], SKIP + 1, win)
-        sb = ex.submit(collect.sample, b, [b.d(x) for x in nics], SKIP + 1, win)
+        win = dur - p.omit - 1
+        sa = ex.submit(collect.sample, a, [a.d(x) for x in nics], p.omit + 1, win)
+        sb = ex.submit(collect.sample, b, [b.d(x) for x in nics], p.omit + 1, win)
         jobs = []
-        kind = "down" if test in ("tcp_ndown", "iperf3_down") else "up"
+        kind = "down" if test in ("tcp_ndown", "iperf3_down") else ("both" if test == "rrul" else "up")
         streams_per = max(1, streams // len(cand.targets))
         if test == "lat":
             jobs = [ex.submit(a.host.run, workloads.sockperf_cmd(a, cand, t, dur)) for t in cand.targets]
@@ -80,7 +80,7 @@ def run_once(link: Link, cand: Candidate, test: str, streams: int, p: Profile) -
                 ]
         outs = [j.result().out for j in jobs]
         da, db = sa.result(), sb.result()
-    mbit, retr, ping, lat = 0.0, 0.0, [], {}
+    mbit, mbit_up, mbit_down, retr, ping, lat = 0.0, 0.0, 0.0, 0.0, [], {}
     for o in outs:
         if test == "lat" or o.lstrip().startswith("sockperf"):
             lat.update(workloads.sockperf_parse(o))
@@ -89,28 +89,34 @@ def run_once(link: Link, cand: Candidate, test: str, streams: int, p: Profile) -
             mbit += r["mbit"]
             retr += r["retr"]
         else:
-            r2 = workloads.flent_parse(o, kind, SKIP)
+            r2 = workloads.flent_parse(o, kind, p.omit)
             mbit += r2["mbit"]
+            mbit_up += r2["up"]
+            mbit_down += r2["down"]
             ping += r2["ping"]
     if ping:
         lat["icmp_p50_ms"] = workloads.percentile(ping, 50)
         lat["icmp_p99_ms"] = workloads.percentile(ping, 99)
     gb = mbit / 8000 * win
     cpu = (collect.cpu_seconds(da) - idle[0] * win) + (collect.cpu_seconds(db) - idle[1] * win)
-    snd, sn = (db, b) if kind == "down" else (da, a)
+    snd, sn = (
+        (db, b) if kind == "down" else (da, a)
+    )  # for rrul both ends send; the wire split is the client's
     wire = {n: snd.get(f"{sn.d(n)}.tx_bytes", 0) * 8 / win / 1e9 for n in nics}
     ok, why = background_ok(busy, bg_mbit, mbit, p)
     return Run(
-        ok,
-        why,
-        mbit / 1000,
-        cpu / gb if gb > 0 else 0.0,
-        max(collect.busiest_core(da, win), collect.busiest_core(db, win)),
-        wire,
-        lat,
-        retr,
-        busy,
-        bg_mbit,
+        valid=ok,
+        reason=why,
+        gbps=mbit / 1000,
+        cpu_s_gb=cpu / gb if gb > 0 else 0.0,
+        busiest_core=max(collect.busiest_core(da, win), collect.busiest_core(db, win)),
+        wire_gbps=wire,
+        lat=lat,
+        retr=retr,
+        gbps_up=mbit_up / 1000,
+        gbps_down=mbit_down / 1000,
+        bg_busy=busy,
+        bg_mbit=bg_mbit,
     )
 
 

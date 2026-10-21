@@ -66,22 +66,31 @@ def flent_cmd(a: Node, cand: Candidate, test: str, target: str, dur: int, stream
     )
 
 
-def flent_parse(text: str | bytes, kind: str = "up", skip: float = 2.0) -> dict[str, Any]:
-    """Mean of the '<kind>load sum' series after the first skip seconds of load, plus the raw ICMP ping samples (ms)."""
-    if isinstance(text, bytes):
-        text = gzip.decompress(text).decode() if text[:2] == b"\x1f\x8b" else text.decode()
-    j = json.loads(text)
+def _series_mean(j: dict[str, Any], kind: str, skip: float) -> float:
     pts = [
         (x, v)
         for x, v in zip(j["x_values"], j["results"].get(f"TCP {kind}load sum", []), strict=False)
         if v is not None
     ]
     if not pts:
-        return {"mbit": 0.0, "ping": []}
+        return 0.0
     t0 = pts[0][0]
     vals = [v for x, v in pts if x >= t0 + skip]
+    return sum(vals) / len(vals) if vals else 0.0
+
+
+def flent_parse(text: str | bytes, kind: str = "up", skip: float = 2.0) -> dict[str, Any]:
+    """Mean of the '<kind>load sum' series after the first skip seconds of load (kind 'both' = upload + download, as in RRUL),
+    plus the raw ICMP ping samples (ms). 'up' and 'down' are always returned."""
+    if isinstance(text, bytes):
+        text = gzip.decompress(text).decode() if text[:2] == b"\x1f\x8b" else text.decode()
+    j = json.loads(text)
+    up, down = _series_mean(j, "up", skip), _series_mean(j, "down", skip)
+    mbit = up + down if kind == "both" else (up if kind == "up" else down)
     return {
-        "mbit": sum(vals) / len(vals) if vals else 0.0,
+        "mbit": mbit,
+        "up": up,
+        "down": down,
         "ping": [p["val"] for p in j.get("raw_values", {}).get("Ping (ms) ICMP", [])],
     }
 

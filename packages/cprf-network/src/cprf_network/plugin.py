@@ -107,16 +107,35 @@ def link(cprf: Cprf, pytestconfig: pytest.Config) -> Link:
 
 @pytest.fixture(scope="session")
 def candidates(link: Link, pytestconfig: pytest.Config) -> Iterator[dict[str, Candidate | str]]:
-    """label -> Candidate, or the reason it is infeasible here. Torn down by the journal at session end."""
-    out: dict[str, Candidate | str] = {}
-    for idx, spec in enumerate(_specs(pytestconfig), start=1):
+    """label -> Candidate, or the reason it is infeasible here. All candidates are set up concurrently on both nodes
+    (each has its own indices, devices and ports) before the first cell. Torn down by the journal at session end."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    specs = _specs(pytestconfig)
+
+    def build(item: tuple[int, Spec]) -> tuple[str, Candidate | str]:
+        idx, spec = item
         try:
-            cand = BUILDERS[spec.name](link.a, link.b, spec, idx)
-            start_servers(link.b, cand)
-            probe = link.a.host.run(
-                f"{cand.ns_prefix(1)}ping -c 3 -W 2 -i 0.3 {cand.targets[0]}", check=False
-            )
-            out[spec.label] = cand if probe.rc == 0 else f"no reachability to {cand.targets[0]}"
+            return spec.label, BUILDERS[spec.name](link.a, link.b, spec, idx)
         except Infeasible as e:
-            out[spec.label] = str(e)
-    yield out
+            return spec.label, str(e)
+
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        built = dict(ex.map(build, list(enumerate(specs, start=1))))
+    out: dict[str, Candidate | str] = {}
+    for spec in specs:  # servers and reachability, in the order of the matrix
+        cand = built[spec.label]
+        if isinstance(cand, str):
+            out[spec.label] = cand
+            continue
+        start_servers(link.b, cand)
+
+    def probe(label: str) -> tuple[str, Candidate | str]:
+        cand = built[label]
+        assert not isinstance(cand, str)
+        r = link.a.host.run(f"{cand.ns_prefix(1)}ping -c 3 -W 2 -i 0.3 {cand.targets[0]}", check=False)
+        return label, cand if r.rc == 0 else f"no reachability to {cand.targets[0]}"
+
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        out.update(dict(ex.map(probe, [s.label for s in specs if s.label not in out])))
+    yield {s.label: out[s.label] for s in specs}

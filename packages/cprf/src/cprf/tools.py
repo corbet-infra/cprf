@@ -62,7 +62,8 @@ def resolve(host: Host, spec: ToolSpec, journal: Journal | None = None) -> Resol
                 journal.undo(f"rm -f {root}")
             out_opt = f"-o {shlex.quote(root)}" if journal else "--no-link"
             r = host.run(
-                f"nix build --max-jobs 0 {out_opt} --print-out-paths {shlex.quote(spec.nix)} | head -1",
+                f"for o in $(nix build --max-jobs 0 {out_opt} --print-out-paths {shlex.quote(spec.nix)}); do "
+                f"[ -x $o/bin/{shlex.quote(spec.exe)} ] && echo $o && break; done",
                 check=False,
             )
             if r.rc == 0 and r.out.strip():
