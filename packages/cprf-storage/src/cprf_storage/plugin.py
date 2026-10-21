@@ -147,7 +147,7 @@ def _from_stack(st: Stack, ref: str, spec: dict[str, Any]) -> dict[str, Any]:
             "conf": st.endpoints["conf"],
             "keyring": st.endpoints["keyring"],
             "pool": "rbd",
-            "map_opts": "ms_mode=prefer-crc",
+            "map_opts": f"ms_mode={st.info['ms_mode']}",
         }
     if kind == "cephfs":
         return {
@@ -156,7 +156,7 @@ def _from_stack(st: Stack, ref: str, spec: dict[str, Any]) -> dict[str, Any]:
             "secret_env": f"CPRF_{p}_ADMIN_KEY",
             "id": "admin",
             "fs": "cfs",
-            "opts": "ms_mode=prefer-crc",
+            "opts": f"ms_mode={st.info['ms_mode']}",
         }
     if kind == "weedmount":
         return {"host": first, "filer": st.endpoints["filer"]}
@@ -181,9 +181,10 @@ def storage_stacks(cprf: Cprf, storage_tools: Tools, pytestconfig: pytest.Config
         members = []
         for host in spec["hosts"]:
             h = cprf.host(host)
-            addr = h.cfg.get("backbone") or h.cfg.get("addr", {}).get(spec.get("nic", ""), "")
+            # a stack with `nic` listens on that NIC's address (inventory `addr`), the others on the backbone address
+            addr = h.cfg.get("addr", {}).get(spec["nic"], "") if spec.get("nic") else h.cfg.get("backbone", "")
             if not addr:
-                out[name] = f"{host} has no `backbone` address in the inventory"
+                out[name] = f"{host} has no {'`addr.' + spec['nic'] + '`' if spec.get('nic') else '`backbone`'} address in the inventory"
                 break
             root = f"{spec.get('data_root', h.cfg.get('data_root', '/var/tmp'))}/cprf-{cprf.run_id}-{name}"
             members.append(Member(host, h, cprf.journal(host), addr, root, partial(storage_tools.path, host)))
@@ -231,6 +232,10 @@ def storage(
             built[name] = out[name] = BUILDERS[spec["kind"]](ctx, name, spec)
             if ref:
                 out[name].info["stack"] = ref  # type: ignore[union-attr]
+                # what the rows must tell apart: the stack's own parameters and the addresses its daemons talk over
+                st_ = stacks[ref]
+                assert isinstance(st_, Stack)
+                out[name].info["stack_info"] = {**st_.info, "addrs": [m.addr for m in st_.members]}  # type: ignore[union-attr]
             if "direct" in spec:  # e.g. false for FUSE mounts that refuse O_DIRECT
                 out[name].info["direct"] = bool(spec["direct"])  # type: ignore[union-attr]
         except Refused as e:

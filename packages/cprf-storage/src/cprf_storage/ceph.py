@@ -33,6 +33,10 @@ def ceph(st: Stack, spec: dict[str, Any]) -> None:
     osd_gb = int(spec.get("osd_gb", 40))
     osd_mem = spec.get("osd_memory_target", "1G")
     ms = st.members
+    # msgr2 on the wire: "crc" (integrity only) or "secure" (AES-GCM) for every connection, daemons and clients alike
+    mode = spec.get("ms_mode", "crc")
+    if mode not in ("crc", "secure"):
+        raise ValueError(f"ceph: ms_mode {mode!r} is not crc or secure")
     mons = ",".join(f"[v2:{m.addr}:3300]" for m in ms)
     conf = (
         "[global]\n"
@@ -40,6 +44,8 @@ def ceph(st: Stack, spec: dict[str, Any]) -> None:
         f"mon_initial_members = {','.join(m.name for m in ms)}\n"
         f"mon_host = {mons}\n"
         "ms_bind_msgr1 = false\nms_bind_msgr2 = true\n"
+        f"ms_cluster_mode = {mode}\nms_service_mode = {mode}\nms_client_mode = {mode}\n"
+        f"ms_mon_cluster_mode = {mode}\nms_mon_service_mode = {mode}\nms_mon_client_mode = {mode}\n"
         "auth_cluster_required = cephx\nauth_service_required = cephx\nauth_client_required = cephx\n"
         f"osd_pool_default_size = {size}\nosd_pool_default_min_size = {min_size}\n"
         "osd_pool_default_pg_autoscale_mode = on\nmon_allow_pool_delete = true\nmon_allow_pool_size_one = true\n"
@@ -202,6 +208,7 @@ def ceph(st: Stack, spec: dict[str, Any]) -> None:
         "min_size": min_size,
         "osd_gb": osd_gb,
         "osd_memory_target": osd_mem,
+        "ms_mode": mode,
         "fsid": fsid,
     }
 
