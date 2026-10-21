@@ -31,4 +31,4 @@ Hosts, suites, thresholds and site firewall rules of a deployment live in that d
 
 ## Inventory keys (per host)
 
-`spec` (any testinfra backend spec), `backend_args` (passed to testinfra, e.g. ssh options), `nic_map` (logical NIC name -> device on this host), `addr` (logical NIC name -> address to use as tunnel endpoint instead of the discovered one), `tool_paths` (tool name -> path, when the inventory delivers a tool itself), `fw_open` (list of `[do, undo]` shell templates with `{peer}`, journaled).
+`spec` (any testinfra backend spec), `backend_args` (passed to testinfra, e.g. ssh options), `nic_map` (logical NIC name -> device on this host), `addr` (logical NIC name -> address to use as tunnel endpoint instead of the discovered one), `tool_paths` (tool name -> path, when the inventory delivers a tool itself), `state_dir` (journal directory on that host, default `/run/cprf`), `behind_nat` (WireGuard: never an endpoint, persistent keepalive), `labels` (copied into every sample), `fw_open` (list of `[do, undo]` shell templates with `{peer}`, journaled).

@@ -33,7 +33,7 @@ def main(argv: list[str] | None = None) -> int:
         hosts = tomllib.loads(Path(a.inventory).read_text()).get("hosts", {})
         for name, e in hosts.items():
             h = Host(name, e["spec"], **e.get("backend_args", {}))
-            print(f"{name}: replayed {cleanup_all(h, a.state_dir)} leftover journal(s)")
+            print(f"{name}: replayed {cleanup_all(h, e.get('state_dir', a.state_dir))} leftover journal(s)")
         return 0
     if a.cmd == "lock":
         lock = SiteLock(Path(a.lock_dir), a.name, a.owner)

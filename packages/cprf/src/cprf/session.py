@@ -82,7 +82,7 @@ class Cprf:
             self.facts_hash[name] = hashlib.sha256(
                 json.dumps(h.facts(), sort_keys=True).encode()
             ).hexdigest()[:16]
-            self.journals[name] = Journal(h, self.run_id, self.state_dir)
+            self.journals[name] = Journal(h, self.run_id, entry.get("state_dir", self.state_dir))
             self.before[name] = snapshot.take(h)
         return self.hosts[name]
 
