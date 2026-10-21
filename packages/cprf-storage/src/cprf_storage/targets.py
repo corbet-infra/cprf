@@ -60,7 +60,7 @@ def _check_device(host: Host, dev: str, scratch: bool) -> None:
 def _mkfs_mount(ctx: Ctx, name: str, dev: str, fs: str) -> str:
     if fs not in ("xfs", "ext4", "btrfs", "f2fs"):
         raise Refused(f"unsupported filesystem {fs}")
-    ctx.host.run(f"mkfs.{fs} {'-f ' if fs in ('xfs', 'btrfs') else ''}{q(dev)} >/dev/null")
+    ctx.host.run(f"{q(ctx.tool('mkfs.' + fs))} {'-f ' if fs in ('xfs', 'btrfs') else ''}{q(dev)} >/dev/null")
     mp = ctx.mountpoint(name)
     ctx.journal.step(f"mount {q(dev)} {q(mp)}", f"umount {q(mp)}")
     return mp

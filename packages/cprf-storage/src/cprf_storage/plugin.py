@@ -92,6 +92,16 @@ def tool_specs(ref: str) -> dict[str, ToolSpec]:
         "weed": ToolSpec("weed", nix=f"{ref}#seaweedfs", version_cmd="version"),
         "valkey-server": ToolSpec("valkey-server", nix=f"{ref}#valkey"),
         "ceph": ToolSpec("ceph", nix=f"{ref}#ceph"),
+        # filesystems for block targets (NixOS nodes have none of these on the PATH)
+        "mkfs.xfs": ToolSpec(
+            "mkfs.xfs", nix=f"{ref}#xfsprogs.bin", version_cmd="-V", order=["system", "nix"]
+        ),
+        "mkfs.ext4": ToolSpec(
+            "mkfs.ext4", nix=f"{ref}#e2fsprogs.bin", version_cmd="-V", order=["system", "nix"]
+        ),
+        "mkfs.btrfs": ToolSpec(
+            "mkfs.btrfs", nix=f"{ref}#btrfs-progs", version_cmd="--version", order=["system", "nix"]
+        ),
         # VersityGW as at home (v1.9.0: the truncated-PUT fix #2414; nixpkgs has 1.8.0): the upstream release, checked by its sha256
         "versitygw": ToolSpec(
             "versitygw",

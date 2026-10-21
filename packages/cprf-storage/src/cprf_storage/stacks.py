@@ -74,7 +74,7 @@ def service(
     props = limits_of(spec) + ["Restart=no"]
     props += [f"EnvironmentFile={env_file}"] if env_file else []
     props += [f"WorkingDirectory={cwd}"] if cwd else []
-    props += [f"NetworkNamespacePath=/run/netns/{spec['netns']}"] if spec.get("netns") else []
+    props += ["PrivateNetwork=yes"] if spec.get("private_network") else []
     start = f"systemd-run --quiet --collect --unit={q(unit)} {' '.join('-p ' + q(p) for p in props)} -- {cmd}"
     m.journal.step(
         start, f"systemctl stop {q(unit)} 2>/dev/null; systemctl reset-failed {q(unit)} 2>/dev/null; true"
@@ -228,10 +228,10 @@ def _netem(shaped: dict[str, Any], loss: str = "") -> str:
 def home_link(st: Stack, up: bool) -> None:
     """Cut (100 % loss both ways) or restore the shaped home link of a versitygw stack."""
     m = st.members[0]
-    ns, vh, vn = st.info["netns"], st.info["veth_host"], st.info["veth_ns"]
+    pid, vh, vn = st.info["netns_pid"], st.info["veth_host"], st.info["veth_ns"]
     rule = _netem(st.info["shaped"]) if up else _netem(st.info["shaped"], loss="100%")
     m.host.run(
-        f"tc qdisc change dev {vh} root {rule} && ip netns exec {ns} tc qdisc change dev {vn} root {rule}"
+        f"tc qdisc change dev {vh} root {rule} && nsenter -t {pid} -n tc qdisc change dev {vn} root {rule}"
     )
 
 
@@ -254,17 +254,29 @@ def versitygw(st: Stack, spec: dict[str, Any]) -> None:
         )
         wait_port(m, port)
         return
+    # the gateway's own network namespace is systemd's (PrivateNetwork: lo only, gone with the unit), so nothing is created under
+    # /run/netns (`ip netns add` would make it a bind mount of its own on a Kubernetes node, a change that outlives the run)
     short = m.journal.dir.rsplit("-", 1)[-1][:6]
-    ns, vh, vn = f"cprfhome{short}", f"cph{short}", f"cpn{short}"
-    j, shaped = m.journal, spec["shaped"]
-    j.step(f"ip netns add {ns}", f"ip netns del {ns} 2>/dev/null; true")
-    j.step(f"ip link add {vh} type veth peer name {vn} netns {ns}", f"ip link del {vh} 2>/dev/null; true")
+    vh, vn = f"cph{short}", f"cpn{short}"
+    shaped = spec["shaped"]
+    unit = service(
+        st,
+        m,
+        "gateway",
+        f"{vgw} --port :{port} posix {q(m.root + '/data')}",
+        {**spec, "private_network": True},
+        f"{m.root}/env",
+    )
+    pid = int(m.host.sh(f"systemctl show -p MainPID --value {q(unit)}"))
+    ns = f"nsenter -t {pid} -n"
+    j = m.journal
+    j.step(f"ip link add {vh} type veth peer name {vn} netns {pid}", f"ip link del {vh} 2>/dev/null; true")
     j.step(
         f"ip addr add {HOME_GW}/30 dev {vh} && ip link set {vh} up && tc qdisc add dev {vh} root {_netem(shaped)}"
     )
     j.step(
-        f"ip -n {ns} link set lo up && ip -n {ns} addr add {HOME_IN}/30 dev {vn} && ip -n {ns} link set {vn} up && "
-        f"ip -n {ns} route add default via {HOME_GW} && ip netns exec {ns} tc qdisc add dev {vn} root {_netem(shaped)}"
+        f"{ns} ip addr add {HOME_IN}/30 dev {vn} && {ns} ip link set {vn} up && {ns} ip route add default via {HOME_GW} && "
+        f"{ns} tc qdisc add dev {vn} root {_netem(shaped)}"
     )
     for chain in ("PREROUTING", "OUTPUT"):
         rule = f"-d {m.addr} -p tcp --dport {port} -m comment --comment cprf-home -j DNAT --to-destination {HOME_IN}:{port}"
@@ -272,10 +284,13 @@ def versitygw(st: Stack, spec: dict[str, Any]) -> None:
             f"iptables -w -t nat -I {chain} 1 {rule}",
             f"iptables -w -t nat -D {chain} {rule} 2>/dev/null; true",
         )
-    gw = f"{vgw} --port {HOME_IN}:{port} posix {q(m.root + '/data')}"
-    service(st, m, "gateway", gw, {**spec, "netns": ns}, f"{m.root}/env")
-    wait_port(m, port, netns=ns)
-    st.info |= {"netns": ns, "veth_host": vh, "veth_ns": vn, "shaped": shaped}
+    r = m.host.run(
+        f"for i in $(seq 1 300); do {ns} ss -Hltn 'sport = :{port}' | grep -q . && exit 0; sleep 0.1; done; exit 1",
+        check=False,
+    )
+    if r.rc != 0:
+        raise RuntimeError(f"{m.name}: the shaped gateway does not listen on :{port}")
+    st.info |= {"netns_pid": pid, "veth_host": vh, "veth_ns": vn, "shaped": shaped}
 
 
 # --- Valkey: a metadata engine (JuiceFS), AOF fsync every second as the production instances --------------------------
