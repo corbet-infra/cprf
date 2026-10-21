@@ -30,6 +30,9 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     g.addoption("--net-streams", type=int, default=8)
     g.addoption("--net-tests", default="tcp_nup,tcp_ndown,rrul,lat", help="cells to run, comma separated")
     g.addoption(
+        "--net-tuning", default="", help="host tuning for the whole run, comma separated: bbr, udpgro"
+    )
+    g.addoption(
         "--net-nixpkgs",
         default="nixpkgs",
         help="flake reference the tool provider builds from (nix provider)",
@@ -49,6 +52,7 @@ def _tools(ref: str) -> dict[str, ToolSpec]:
         "wg": ToolSpec("wg", nix=f"{ref}#wireguard-tools"),
         "wireguard-go": ToolSpec("wireguard-go", nix=f"{ref}#wireguard-go", version_cmd="--version"),
         "ping": ToolSpec("ping", nix=f"{ref}#iputils", version_cmd="-V"),
+        "ethtool": ToolSpec("ethtool", nix=f"{ref}#ethtool"),
     }
 
 
@@ -81,6 +85,27 @@ def _firewall(me: Node, peer: Node) -> None:
             me.step(do.format(peer=shlex.quote(addr)), undo.format(peer=shlex.quote(addr)))
 
 
+def _tune(n: Node, name: str) -> None:
+    """A host setting for the whole run; the previous value is read first and restored by the journal."""
+    if name == "bbr":
+        prev = n.host.sh("sysctl -n net.ipv4.tcp_congestion_control")
+        n.step(
+            "modprobe tcp_bbr 2>/dev/null; sysctl -qw net.ipv4.tcp_congestion_control=bbr",
+            f"sysctl -qw net.ipv4.tcp_congestion_control={prev}",
+        )
+    elif name == "udpgro":
+        et = n.tool("ethtool")
+        for nic in n.nics:
+            prev = n.host.sh(f"{et} -k {n.d(nic)} | awk '/rx-udp-gro-forwarding:/ {{print $2}}'")
+            if prev in ("on", "off"):
+                n.step(
+                    f"{et} -K {n.d(nic)} rx-udp-gro-forwarding on",
+                    f"{et} -K {n.d(nic)} rx-udp-gro-forwarding {prev}",
+                )
+    else:
+        raise pytest.UsageError(f"unknown --net-tuning {name!r} (bbr, udpgro)")
+
+
 @pytest.fixture(scope="session")
 def link(cprf: Cprf, pytestconfig: pytest.Config) -> Link:
     nics = pytestconfig.getoption("net_nics").split(",")
@@ -89,6 +114,9 @@ def link(cprf: Cprf, pytestconfig: pytest.Config) -> Link:
     b = _node(cprf, pytestconfig.getoption("net_b"), 2, nics, ref)
     _firewall(a, b)
     _firewall(b, a)
+    for name in [x for x in pytestconfig.getoption("net_tuning").split(",") if x]:
+        _tune(a, name)
+        _tune(b, name)
     start_servers(b, Candidate(Spec("plain"), 0, []))  # host namespace, once: independent of every tunnel
     return Link(a, b, nics, pytestconfig.getoption("net_streams"))
 
@@ -192,7 +220,8 @@ class _Live:
         except Infeasible as e:
             cand = str(e)
         if not isinstance(cand, str):
-            r = a.host.run(f"{cand.ns_prefix(1)}ping -c 2 -W 2 -i 0.2 {cand.targets[0]}", check=False)
+            # 5 probes: the first ones can be lost while neighbour discovery resolves (IPv6); one reply is enough
+            r = a.host.run(f"{cand.ns_prefix(1)}ping -c 5 -W 2 -i 0.2 {cand.targets[0]}", check=False)
             if r.rc != 0:
                 cand = f"no reachability to {cand.targets[0]}"
         self.current = (v.label, cand)

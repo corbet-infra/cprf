@@ -83,12 +83,25 @@ def run_once(
         streams_per = max(1, streams // len(cand.targets))
         if test == "lat":
             jobs = [ex.submit(a.host.run, workloads.sockperf_cmd(a, cand, t, dur)) for t in cand.targets]
-        elif test.startswith("iperf3"):
+        elif test.startswith("iperf3") or test == "single":
+            # single: exactly one connection (the reference for mptcp, which spreads one connection over both NICs)
+            n = 1 if test == "single" else streams_per
             jobs = [
                 ex.submit(
-                    a.host.run, workloads.iperf3_cmd(a, cand, t, 5201 + i, dur, streams_per, kind == "down")
+                    a.host.run,
+                    workloads.iperf3_cmd(
+                        a,
+                        cand,
+                        t,
+                        5301 if cand.mptcp else 5201 + i,
+                        dur,
+                        n,
+                        kind == "down",
+                        skip=max(1, int(p.omit)),
+                        mptcp=cand.mptcp,
+                    ),
                 )
-                for i, t in enumerate(cand.targets)
+                for i, t in enumerate(cand.targets[:1] if test == "single" else cand.targets)
             ]
         else:
             jobs = [
@@ -108,7 +121,7 @@ def run_once(
     for o in outs:
         if test == "lat" or o.lstrip().startswith("sockperf"):
             lat.update(workloads.sockperf_parse(o))
-        elif test.startswith("iperf3"):
+        elif test.startswith("iperf3") or test == "single":
             r = workloads.iperf3_parse(o)
             mbit += r["mbit"]
             retr += r["retr"]

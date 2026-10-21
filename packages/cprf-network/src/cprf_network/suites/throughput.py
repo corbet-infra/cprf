@@ -11,7 +11,7 @@ from cprf.validity import converged
 from cprf_network.measure import Background, Link, metadata, run_once
 from cprf_network.model import Candidate
 
-TESTS = ["tcp_nup", "tcp_ndown", "rrul", "lat"]
+TESTS = ["tcp_nup", "tcp_ndown", "rrul", "lat", "single", "pmtu"]
 QUICK = {"tcp_nup", "rrul"}
 _BG: dict[str, Background] = {}  # one background sample per variant, dropped after an invalid run
 
@@ -33,9 +33,27 @@ def test_cell(
         pytest.skip("not selected by --net-tests")
     if p.name == "quick" and test not in QUICK:
         pytest.skip("not in the quick profile")
+    if test == "pmtu":  # the largest unfragmented packet the candidate claims must pass, with DF set
+        hdr = 48 if cand.family == 6 else 28
+        r0 = link.a.host.run(
+            f"{cand.ns_prefix(1)}{link.a.tool('ping')} -M do -c 2 -W 2 -s {cand.mtu - hdr} {cand.targets[0]}",
+            check=False,
+        )
+        cprf.record(
+            request,
+            "pmtu_ok",
+            1.0 if r0.rc == 0 else 0.0,
+            "bool",
+            candidate=candidate_label,
+            test=test,
+            mtu=cand.mtu,
+        )
+        return
+    if test == "single" and cand.spec.name not in ("plain", "mptcp"):
+        pytest.skip("single-connection cells only for plain (reference) and mptcp")
     if test == "lat" and cand.spec.tunnels > 1:
         pytest.skip("idle latency does not depend on the tunnel count; measured at 1 tunnel")
-    metric = "throughput" if test in ("tcp_nup", "tcp_ndown", "rrul") else "latency_p99_us"
+    metric = "throughput" if test in ("tcp_nup", "tcp_ndown", "rrul", "single") else "latency_p99_us"
     cell = cprf.meta(request)["cell"]
     if converged(cprf.sink.valid(cell, metric), p):
         pytest.skip("converged")
@@ -52,8 +70,9 @@ def test_cell(
             "discarded": not r.valid,
             "reason": r.reason,
             "attempt": attempt,
+            "tuning": request.config.getoption("net_tuning"),
         }
-        if test in ("tcp_nup", "tcp_ndown", "rrul"):
+        if test in ("tcp_nup", "tcp_ndown", "rrul", "single"):
             cprf.record(request, "throughput", r.gbps, "Gbit/s", **extra)  # rrul: upload + download together
             if test == "rrul":
                 cprf.record(request, "throughput_up", r.gbps_up, "Gbit/s", **extra)

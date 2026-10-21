@@ -77,6 +77,7 @@ class Candidate:
     server_ns: str = ""
     family: int = 4
     mtu: int = 1500
+    mptcp: bool = False  # the client speaks MPTCP (iperf3 -m) to the MPTCP server port
 
     @property
     def label(self) -> str:
