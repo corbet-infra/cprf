@@ -9,6 +9,7 @@ import pytest
 
 from cprf.lock import DEFAULT_LOCK_DIR
 from cprf.session import Cprf
+from cprf.validity import PROFILES
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -47,6 +48,18 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "cprf_cell: marks a benchmark cell")
+
+
+def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
+    """Every cell that asks for a 'rep' fixture gets the repetition slots of the profile; the cell skips itself once the repetitions converged.
+    Done once here, so that cprf-network and cprf-storage can be loaded together."""
+    explicit = {
+        a.strip()
+        for m in metafunc.definition.iter_markers("parametrize")
+        for a in (m.args[0] if isinstance(m.args[0], str) else ",".join(m.args[0])).split(",")
+    }
+    if "rep" in metafunc.fixturenames and "rep" not in explicit:
+        metafunc.parametrize("rep", range(PROFILES[metafunc.config.getoption("cprf_profile")].n_max))
 
 
 @pytest.fixture(scope="session")

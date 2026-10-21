@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import os
 import tomllib
 from collections.abc import Callable, Iterator
@@ -50,7 +49,6 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 
 def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
-    from cprf.validity import PROFILES
 
     marked = {
         a.strip()
@@ -59,11 +57,6 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
     }
     if "target_label" in metafunc.fixturenames and "target_label" not in marked:
         metafunc.parametrize("target_label", list(_config(metafunc.config)))
-    if "rep" in metafunc.fixturenames and "rep" not in marked:
-        with contextlib.suppress(
-            pytest.fail.Exception
-        ):  # another cprf package's plugin already parametrized 'rep'
-            metafunc.parametrize("rep", range(PROFILES[metafunc.config.getoption("cprf_profile")].n_max))
 
 
 def _config(config: pytest.Config) -> dict[str, dict[str, Any]]:

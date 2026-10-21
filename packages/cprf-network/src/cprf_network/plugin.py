@@ -40,8 +40,6 @@ def _specs(config: pytest.Config) -> list[Spec]:
 
 
 def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
-    from cprf.validity import PROFILES
-
     marked = {
         a.strip()
         for m in metafunc.definition.iter_markers("parametrize")
@@ -49,8 +47,6 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
     }
     if "candidate_label" in metafunc.fixturenames and "candidate_label" not in marked:
         metafunc.parametrize("candidate_label", [s.label for s in _specs(metafunc.config)])
-    if "rep" in metafunc.fixturenames and "rep" not in marked:
-        metafunc.parametrize("rep", range(PROFILES[metafunc.config.getoption("cprf_profile")].n_max))
 
 
 def _tools(ref: str) -> dict[str, ToolSpec]:

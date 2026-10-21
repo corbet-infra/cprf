@@ -14,6 +14,9 @@ from cprf.journal import Journal
 class ToolSpec:
     name: str
     binary: str = ""
+    alt: list[str] = field(
+        default_factory=list
+    )  # other names the same program goes by (e.g. warp / minio-warp)
     version_cmd: str = "--version"
     url: str = ""  # pinned static binary (optional)
     sha256: str = ""
@@ -23,6 +26,10 @@ class ToolSpec:
     @property
     def exe(self) -> str:
         return self.binary or self.name
+
+    @property
+    def names(self) -> list[str]:
+        return [self.exe, *self.alt]
 
 
 @dataclass
@@ -53,9 +60,11 @@ def resolve(host: Host, spec: ToolSpec, journal: Journal | None = None) -> Resol
                 journal.step(f"mkdir -p {journal.dir}/tools && cp {dest} {run_copy}", f"rm -f {run_copy}")
                 path = run_copy
         elif provider == "system":
-            r = host.run(f"command -v {shlex.quote(spec.exe)}", check=False)
-            if r.rc == 0:
-                path, how = r.out.strip(), "system"
+            for name in spec.names:
+                r = host.run(f"command -v {shlex.quote(name)}", check=False)
+                if r.rc == 0:
+                    path, how = r.out.strip(), "system"
+                    break
         elif provider == "nix" and spec.nix:
             root = f"{journal.dir}/gcroot-{spec.name}" if journal else ""
             if journal:
@@ -63,11 +72,15 @@ def resolve(host: Host, spec: ToolSpec, journal: Journal | None = None) -> Resol
             out_opt = f"-o {shlex.quote(root)}" if journal else "--no-link"
             r = host.run(
                 f"for o in $(nix build --max-jobs 0 {out_opt} --print-out-paths {shlex.quote(spec.nix)}); do "
-                f"[ -x $o/bin/{shlex.quote(spec.exe)} ] && echo $o && break; done",
+                + "; ".join(
+                    f"[ -x $o/bin/{shlex.quote(n)} ] && echo $o/bin/{shlex.quote(n)} && break"
+                    for n in spec.names
+                )
+                + "; done",
                 check=False,
             )
             if r.rc == 0 and r.out.strip():
-                path, how = f"{r.out.strip()}/bin/{spec.exe}", "nix"
+                path, how = r.out.strip().splitlines()[0], "nix"
         if path:
             break
     if not path:
