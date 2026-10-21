@@ -37,6 +37,11 @@ class Node:
             f'p=$(cat {pid} 2>/dev/null); [ -n "$p" ] && grep -q {marker} /proc/$p/cmdline 2>/dev/null && kill $p; true',
         )
 
+    def module(self, name: str) -> None:
+        """Load a kernel module; unloaded again at teardown only if this run loaded it."""
+        if not self.host.exists(f"/sys/module/{name}"):
+            self.step(f"modprobe {name}", f"modprobe -r {name} 2>/dev/null; true")
+
     def d(self, nic: str) -> str:
         return self.dev.get(nic, nic)
 

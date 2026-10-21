@@ -11,7 +11,7 @@ from cprf.validity import converged
 from cprf_network.measure import Background, Link, metadata, run_once
 from cprf_network.model import Candidate
 
-TESTS = ["tcp_nup", "tcp_ndown", "rrul", "lat", "single", "pmtu"]
+TESTS = ["tcp_nup", "tcp_ndown", "rrul", "lat", "single", "pmtu", "tls", "ktls"]
 QUICK = {"tcp_nup", "rrul"}
 _BG: dict[str, Background] = {}  # one background sample per variant, dropped after an invalid run
 
@@ -53,7 +53,13 @@ def test_cell(
         pytest.skip("single-connection cells only for plain (reference) and mptcp")
     if test == "lat" and cand.spec.tunnels > 1:
         pytest.skip("idle latency does not depend on the tunnel count; measured at 1 tunnel")
-    metric = "throughput" if test in ("tcp_nup", "tcp_ndown", "rrul", "single") else "latency_p99_us"
+    if test in ("tls", "ktls") and cand.spec.tunnels > 1:
+        pytest.skip("TLS cells at 1 tunnel per NIC (the question is the TLS cost, not the tunnel count)")
+    metric = (
+        "throughput"
+        if test in ("tcp_nup", "tcp_ndown", "rrul", "single", "tls", "ktls")
+        else "latency_p99_us"
+    )
     cell = cprf.meta(request)["cell"]
     if converged(cprf.sink.valid(cell, metric), p):
         pytest.skip("converged")
@@ -72,7 +78,7 @@ def test_cell(
             "attempt": attempt,
             "tuning": request.config.getoption("net_tuning"),
         }
-        if test in ("tcp_nup", "tcp_ndown", "rrul", "single"):
+        if test in ("tcp_nup", "tcp_ndown", "rrul", "single", "tls", "ktls"):
             cprf.record(request, "throughput", r.gbps, "Gbit/s", **extra)  # rrul: upload + download together
             if test == "rrul":
                 cprf.record(request, "throughput_up", r.gbps_up, "Gbit/s", **extra)

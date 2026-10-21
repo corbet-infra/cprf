@@ -21,8 +21,9 @@ COMMANDS: dict[str, str] = {
     "qdisc": "tc qdisc show",
     "mptcp": "ip mptcp limits show 2>/dev/null; ip mptcp endpoint show 2>/dev/null",
     "sysctl": "sysctl net.ipv4.tcp_congestion_control net.ipv4.ip_forward 2>/dev/null",
+    "modules": "for m in pcrypt esp4_offload tls tcp_bbr; do [ -d /sys/module/$m ] && echo $m; done",
     "mounts": "cat /proc/mounts",
-    "procs": "ps -eo comm,args | grep -E '^(iperf3|netserver|sockperf|wireguard-go|charon|flent|fio|warp) ' | sort",
+    "procs": "ps -eo comm,args | grep -E '^(iperf3|netserver|sockperf|wireguard-go|charon|flent|fio|warp) ' | sort; pgrep -af 'cprf-[a-z]*\\.py' | sed 's/^[0-9]* //'",
 }
 _NORMALISE = [
     (re.compile(r"counter packets \d+ bytes \d+"), "counter"),

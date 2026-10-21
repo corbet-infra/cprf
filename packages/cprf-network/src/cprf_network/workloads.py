@@ -12,6 +12,10 @@ from cprf_network.model import Candidate, Node
 
 IPERF_PORTS = range(5201, 5209)
 SOCKPERF_PORT = 11111
+TLS_PORTS = {
+    "tls": 8443,
+    "ktls": 8444,
+}  # the same nginx twice: TLS in user space, and kernel TLS (sendfile through kTLS)
 
 
 def start_servers(b: Node, cand: Candidate) -> None:
@@ -31,6 +35,77 @@ def start_servers(b: Node, cand: Candidate) -> None:
         f"{p}{b.tool('sockperf')} server -p {SOCKPERF_PORT}{' -i ::' if six else ''}",
         "sockperf",
     )
+
+
+_NGINX = """worker_processes auto; daemon off; pid {d}/nginx.pid; error_log {d}/error.log;
+events {{}}
+http {{
+  access_log off; sendfile on; keepalive_requests 1000;
+  server {{
+    listen {listen} ssl; root {www};
+    ssl_certificate {crt}; ssl_certificate_key {key}; ssl_protocols TLSv1.3;
+    {ktls}
+  }}
+}}
+"""
+
+
+def start_tls_servers(b: Node, cand: Candidate) -> None:
+    """nginx with a self-signed P-256 certificate serving a sparse file, on TLS_PORTS, once per server namespace."""
+    key = "tls:" + (cand.server_ns or "-")
+    if key in b.servers:
+        return
+    b.servers.add(key)
+    # nginx's workers have no CAP_NET_ADMIN, so the kernel does not autoload the TLS ULP for them: without this module
+    # 'Options KTLS' silently falls back to user-space TLS
+    b.module("tls")
+    ns = cand.server_ns or "host"
+    d = f"{b.journal.dir}/tls-{ns}"  # key and certificate: private to root (nginx's master reads them)
+    # the served file: outside the private journal directory, because the workers run unprivileged
+    www = f"{b.journal.dir.rsplit('/', 1)[0]}-www/{b.journal.dir.rsplit('/', 1)[1]}-{ns}"
+    b.step(
+        f"mkdir -p -m 0755 {www} && truncate -s 16G {www}/big && chmod 0644 {www}/big && mkdir -p {d}",
+        f"rm -f {www}/big; rmdir {www} {www.rsplit('/', 1)[0]} 2>/dev/null; true",
+    )
+    b.step(
+        f"{b.tool('openssl')} req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 -subj /CN=cprf "
+        f"-keyout {d}/tls.key -out {d}/tls.crt 2>/dev/null"
+    )
+    for name, port in TLS_PORTS.items():
+        nd = f"{d}/{name}"
+        listen = f"[::]:{port}" if cand.family == 6 else str(port)
+        conf = _NGINX.format(
+            d=nd,
+            listen=listen,
+            www=www,
+            crt=f"{d}/tls.crt",
+            key=f"{d}/tls.key",
+            ktls="ssl_conf_command Options KTLS;" if name == "ktls" else "",
+        )
+        b.step(f"mkdir -p {nd} && cat > {nd}/nginx.conf <<'CONF'\n{conf}CONF")
+        b.daemon(
+            f"nginx-{ns}-{name}", f"{cand.ns_prefix(2)}{b.tool('nginx')} -p {nd} -c {nd}/nginx.conf", "nginx"
+        )
+
+
+def tls_cmd(a: Node, cand: Candidate, target: str, port: int, dur: int, streams: int) -> str:
+    """`streams` parallel HTTPS downloads for `dur` seconds; one 'bytes seconds' line per download."""
+    host = f"[{target}]" if ":" in target else target
+    curl = (
+        f"{a.tool('curl')} -sk --max-time {dur} -o /dev/null -w '%{{size_download}} %{{time_total}}\\n' "
+        f"https://{host}:{port}/big"
+    )
+    return f"for i in $(seq {streams}); do {cand.ns_prefix(1)}{curl} & done; wait"
+
+
+def tls_parse(out: str) -> float:
+    """Mbit/s: the sum over the downloads of bytes / seconds."""
+    total = 0.0
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and float(parts[1]) > 0:
+            total += float(parts[0]) * 8 / float(parts[1]) / 1e6
+    return total
 
 
 def iperf3_cmd(

@@ -45,6 +45,7 @@ class Run:
     bg_busy: float = 0.0
     bg_mbit: float = 0.0
     bg: Background | None = None
+    extra: dict[str, float] = field(default_factory=dict)  # per-node CPU, kTLS counters ...
 
 
 def background(link: Link, p: Profile) -> Background:
@@ -63,6 +64,12 @@ def background(link: Link, p: Profile) -> Background:
     )
 
 
+def _tls_stat(n: Node) -> dict[str, int]:
+    """The kernel's kTLS counters (TlsTxSw: transmit contexts in software kTLS); empty without the tls module."""
+    out = n.host.run("cat /proc/net/tls_stat 2>/dev/null", check=False).out
+    return {k: int(v) for k, v in (line.split() for line in out.splitlines() if len(line.split()) == 2)}
+
+
 def run_once(
     link: Link, cand: Candidate, test: str, streams: int, p: Profile, bg: Background | None = None
 ) -> Run:
@@ -70,6 +77,9 @@ def run_once(
     reuse (taken here when absent)."""
     a, b, nics = link.a, link.b, link.nics
     dur = p.duration
+    if test in workloads.TLS_PORTS:
+        workloads.start_tls_servers(b, cand)
+    tls0 = _tls_stat(b) if test in workloads.TLS_PORTS else {}
     if bg is None:
         bg = background(link, p)
     busy, bg_mbit, idle = bg.busy, bg.mbit, bg.idle
@@ -83,6 +93,14 @@ def run_once(
         streams_per = max(1, streams // len(cand.targets))
         if test == "lat":
             jobs = [ex.submit(a.host.run, workloads.sockperf_cmd(a, cand, t, dur)) for t in cand.targets]
+        elif test in workloads.TLS_PORTS:
+            jobs = [
+                ex.submit(
+                    a.host.run,
+                    workloads.tls_cmd(a, cand, t, workloads.TLS_PORTS[test], dur, streams_per),
+                )
+                for t in cand.targets
+            ]
         elif test.startswith("iperf3") or test == "single":
             # single: exactly one connection (the reference for mptcp, which spreads one connection over both NICs)
             n = 1 if test == "single" else streams_per
@@ -121,6 +139,8 @@ def run_once(
     for o in outs:
         if test == "lat" or o.lstrip().startswith("sockperf"):
             lat.update(workloads.sockperf_parse(o))
+        elif test in workloads.TLS_PORTS:
+            mbit += workloads.tls_parse(o)
         elif test.startswith("iperf3") or test == "single":
             r = workloads.iperf3_parse(o)
             mbit += r["mbit"]
@@ -141,6 +161,12 @@ def run_once(
     )  # for rrul both ends send; the wire split is the client's
     wire = {n: snd.get(f"{sn.d(n)}.tx_bytes", 0) * 8 / win / 1e9 for n in nics}
     ok, why = background_ok(busy, bg_mbit, mbit, p)
+    cpu_a = collect.cpu_seconds(da) - idle[0] * win
+    cpu_b = collect.cpu_seconds(db) - idle[1] * win
+    extra = {"cpu_s_gb_client": cpu_a / gb, "cpu_s_gb_server": cpu_b / gb} if gb > 0 else {}
+    if tls0:
+        tls1 = _tls_stat(b)
+        extra["ktls_tx_sw"] = float(tls1.get("TlsTxSw", 0) - tls0.get("TlsTxSw", 0))
     return Run(
         valid=ok,
         reason=why,
@@ -155,6 +181,7 @@ def run_once(
         bg_busy=busy,
         bg_mbit=bg_mbit,
         bg=bg,
+        extra=extra,
     )
 
 
@@ -165,4 +192,5 @@ def metadata(r: Run) -> dict[str, Any]:
         "bg_busy_per_vcpu": round(r.bg_busy, 3),
         "bg_mbit": round(r.bg_mbit, 2),
         "retr": r.retr,
+        **{k: round(v, 3) for k, v in r.extra.items()},
     }

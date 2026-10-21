@@ -9,7 +9,7 @@ from cprf.host import Host, Result
 from cprf.journal import Journal, split_step
 from cprf_network import collect, workloads
 from cprf_network.candidates import ADDERS, open_group, plain, select, snat
-from cprf_network.model import Infeasible, Node, Spec
+from cprf_network.model import Candidate, Infeasible, Node, Spec
 
 pytest_plugins = ["pytester"]
 DATA = Path(__file__).parent / "data"
@@ -30,9 +30,11 @@ class FakeHost(Host):
             if "wg pubkey" in cmd or "pubkey <" in cmd
             else self.forwarding
             if "forwarding" in cmd
+            else "rfc4106-gcm-vaes-avx512"
+            if "/proc/crypto" in cmd
             else ""
         )
-        return Result(0, out, "")
+        return Result(1 if "grep -q 'pcrypt(" in cmd else 0, out, "")
 
 
 def nodes(fwd: str = "1") -> tuple[Node, Node]:
@@ -278,3 +280,10 @@ def test_ipv6_node64_is_infeasible_without_a_global_address() -> None:
     with pytest.raises(Infeasible):
         ipv6_node64(a, b, Spec.parse("ipv6-node64::ens18"), 1)
     assert not [c for c in a.host.cmds if "ip netns add" in c]  # type: ignore[attr-defined]
+
+
+def test_tls_parse_sums_the_downloads() -> None:
+    assert workloads.tls_parse("1000000000 2.0\n500000000 2.0\nnoise\n") == pytest.approx(6000.0)
+    assert "https://[fd00::2]:8444/big" in workloads.tls_cmd(
+        nodes()[0], Candidate(Spec("plain"), 1, []), "fd00::2", 8444, 4, 2
+    )

@@ -30,7 +30,9 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     g.addoption("--net-streams", type=int, default=8)
     g.addoption("--net-tests", default="tcp_nup,tcp_ndown,rrul,lat", help="cells to run, comma separated")
     g.addoption(
-        "--net-tuning", default="", help="host tuning for the whole run, comma separated: cc:<algorithm> (cubic, bbr ...), udpgro"
+        "--net-tuning",
+        default="",
+        help="host tuning for the whole run, comma separated: cc:<algorithm> (cubic, bbr ...), udpgro, espoffload",
     )
     g.addoption(
         "--net-nixpkgs",
@@ -53,6 +55,10 @@ def _tools(ref: str) -> dict[str, ToolSpec]:
         "wireguard-go": ToolSpec("wireguard-go", nix=f"{ref}#wireguard-go", version_cmd="--version"),
         "ping": ToolSpec("ping", nix=f"{ref}#iputils", version_cmd="-V"),
         "ethtool": ToolSpec("ethtool", nix=f"{ref}#ethtool"),
+        "python3": ToolSpec("python3", nix=f"{ref}#python3"),
+        "nginx": ToolSpec("nginx", nix=f"{ref}#nginx", version_cmd="-v"),
+        "curl": ToolSpec("curl", nix=f"{ref}#curl"),
+        "openssl": ToolSpec("openssl", nix=f"{ref}#openssl.bin", version_cmd="version"),
     }
 
 
@@ -79,7 +85,9 @@ def _node(c: Cprf, name: str, role: int, nics: list[str], ref: str) -> Node:
     c.add_facts(
         name,
         {
-            f"offload.{n}": h.sh(f"{et} -k {node.d(n)} | awk -F': ' '/: on/{{printf \"%s \", $1}}'")
+            f"offload.{n}": h.sh(
+                f"{et} -k {node.d(n)} | awk -F': ' '/: on/{{gsub(/\\t/, \"\", $1); printf \"%s \", $1}}'"
+            )
             for n in nics
         },
     )
@@ -95,7 +103,9 @@ def _firewall(me: Node, peer: Node) -> None:
 
 def _tune(n: Node, name: str) -> None:
     """A host setting for the whole run; the previous value is read first and restored by the journal."""
-    if name.startswith("cc:"):  # congestion control, e.g. cc:cubic or cc:bbr (record the host's own value in the manifest)
+    if name.startswith(
+        "cc:"
+    ):  # congestion control, e.g. cc:cubic or cc:bbr (record the host's own value in the manifest)
         cc = shlex.quote(name[3:])
         prev = n.host.sh("sysctl -n net.ipv4.tcp_congestion_control")
         n.step(
@@ -111,8 +121,10 @@ def _tune(n: Node, name: str) -> None:
                     f"{et} -K {n.d(nic)} rx-udp-gro-forwarding on",
                     f"{et} -K {n.d(nic)} rx-udp-gro-forwarding {prev}",
                 )
+    elif name == "espoffload":  # software GSO/GRO for ESP
+        n.module("esp4_offload")
     else:
-        raise pytest.UsageError(f"unknown --net-tuning {name!r} (cc:<algorithm>, udpgro)")
+        raise pytest.UsageError(f"unknown --net-tuning {name!r} (cc:<algorithm>, udpgro, espoffload)")
 
 
 @pytest.fixture(scope="session")
@@ -210,11 +222,14 @@ class _Live:
         self.group: Group | None = None
         self.ns: Candidate | str | None = None
         self.current: tuple[str, Candidate | str] | None = None
+        self.broken = ""
 
     def get(self, v: Spec) -> Candidate | str:
         if self.current and self.current[0] == v.label:
             return self.current[1]
         a, b = self.link.a, self.link.b
+        if self.broken:
+            return self.broken
         try:
             if self.run.kind == "plain":
                 cand: Candidate | str = plain(a, b, v, self.idx)
@@ -228,6 +243,10 @@ class _Live:
                 cand = select(a, b, self.group, v)
         except Infeasible as e:
             cand = str(e)
+        except RuntimeError as e:
+            # a build step failed: its partial state stays in the journal (undone at the group's end); every later
+            # variant of this build reports the same reason instead of building on top of it
+            self.broken = cand = f"build failed: {e}"
         if not isinstance(cand, str):
             # 5 probes: the first ones can be lost while neighbour discovery resolves (IPv6); one reply is enough
             r = a.host.run(f"{cand.ns_prefix(1)}ping -c 5 -W 2 -i 0.2 {cand.targets[0]}", check=False)
