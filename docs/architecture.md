@@ -28,3 +28,7 @@ Principle: the less code we write, the better. Everything below the line is adop
 ## Not in cprf
 
 Hosts, suites, thresholds and site firewall rules of a deployment live in that deployment's repository (inventory TOML with `fw_open` hooks, suite files); cprf holds no site specifics.
+
+## Inventory keys (per host)
+
+`spec` (any testinfra backend spec), `backend_args` (passed to testinfra, e.g. ssh options), `nic_map` (logical NIC name -> device on this host), `addr` (logical NIC name -> address to use as tunnel endpoint instead of the discovered one), `tool_paths` (tool name -> path, when the inventory delivers a tool itself), `fw_open` (list of `[do, undo]` shell templates with `{peer}`, journaled).

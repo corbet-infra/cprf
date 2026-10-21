@@ -77,8 +77,11 @@ def _node(c: Cprf, name: str, role: int, nics: list[str], ref: str) -> Node:
         for n in nics
     }
     node = Node(h, c.journal(name), role, addr, nics, dev=dev)
+    pinned = h.cfg.get(
+        "tool_paths", {}
+    )  # inventory may deliver tools itself (e.g. where Nix builds must not run as this user)
     for key, spec in _tools(ref).items():
-        node.tools[key] = c.tool(name, spec).path
+        node.tools[key] = pinned.get(key) or c.tool(name, spec).path
     node.tools["netperf_bin"] = node.tools["netserver"].rsplit("/", 1)[0]
     node.tools["ping_bin"] = node.tools["ping"].rsplit("/", 1)[0]
     return node
