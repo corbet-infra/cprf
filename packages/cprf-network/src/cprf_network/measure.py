@@ -22,6 +22,15 @@ class Link:
 
 
 @dataclass
+class Background:
+    """The quiet state of both nodes before a variant's runs: sampled once per variant, reused until a run is invalid."""
+
+    busy: float
+    mbit: float
+    idle: list[float]
+
+
+@dataclass
 class Run:
     valid: bool
     reason: str
@@ -35,21 +44,36 @@ class Run:
     gbps_down: float = 0.0
     bg_busy: float = 0.0
     bg_mbit: float = 0.0
+    bg: Background | None = None
 
 
-def run_once(link: Link, cand: Candidate, test: str, streams: int, p: Profile) -> Run:
-    """test: tcp_nup | tcp_ndown | rrul | lat | iperf3_up | iperf3_down"""
+def background(link: Link, p: Profile) -> Background:
+    """Both nodes, nothing of ours running: busy cores per vCPU, NIC traffic, idle CPU-s per second (subtracted later)."""
+    a, b, nics = link.a, link.b, link.nics
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        bgs = list(ex.map(lambda n: collect.sample(n, [n.d(x) for x in nics], 0, p.bg_seconds), (a, b)))
+    busy = max(
+        collect.cpu_seconds(d) / p.bg_seconds / int(n.host.facts()["vcpu"])
+        for d, n in zip(bgs, (a, b), strict=True)
+    )
+    return Background(
+        busy,
+        max(collect.nic_mbit(d, p.bg_seconds) for d in bgs),
+        [collect.cpu_seconds(d) / p.bg_seconds for d in bgs],
+    )
+
+
+def run_once(
+    link: Link, cand: Candidate, test: str, streams: int, p: Profile, bg: Background | None = None
+) -> Run:
+    """test: tcp_nup | tcp_ndown | rrul | lat | iperf3_up | iperf3_down. `bg`: a background sample of this variant to
+    reuse (taken here when absent)."""
     a, b, nics = link.a, link.b, link.nics
     dur = p.duration
+    if bg is None:
+        bg = background(link, p)
+    busy, bg_mbit, idle = bg.busy, bg.mbit, bg.idle
     with ThreadPoolExecutor(max_workers=16) as ex:
-        # 1. background, both nodes, same length for everything we compare against
-        bgs = list(ex.map(lambda n: collect.sample(n, [n.d(x) for x in nics], 0, p.bg_seconds), (a, b)))
-        busy = max(
-            collect.cpu_seconds(d) / p.bg_seconds / int(n.host.facts()["vcpu"])
-            for d, n in zip(bgs, (a, b), strict=True)
-        )
-        bg_mbit = max(collect.nic_mbit(d, p.bg_seconds) for d in bgs)
-        idle = [collect.cpu_seconds(d) / p.bg_seconds for d in bgs]
         # 2. the load plus samplers inside it
         win = dur - p.omit - 1
         sa = ex.submit(collect.sample, a, [a.d(x) for x in nics], p.omit + 1, win)
@@ -117,6 +141,7 @@ def run_once(link: Link, cand: Candidate, test: str, streams: int, p: Profile) -
         gbps_down=mbit_down / 1000,
         bg_busy=busy,
         bg_mbit=bg_mbit,
+        bg=bg,
     )
 
 

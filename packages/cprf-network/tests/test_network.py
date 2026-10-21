@@ -8,7 +8,7 @@ import pytest
 from cprf.host import Host, Result
 from cprf.journal import Journal
 from cprf_network import collect, workloads
-from cprf_network.candidates import BUILDERS
+from cprf_network.candidates import ADDERS, open_group, plain, select, snat
 from cprf_network.model import Infeasible, Node, Spec
 
 pytest_plugins = ["pytester"]
@@ -67,28 +67,68 @@ def journal_lines(n: Node) -> list[str]:
     return [c for c in n.host.cmds if "printf '%s\\n'" in c]  # type: ignore[attr-defined]
 
 
-@pytest.mark.parametrize("name", sorted(BUILDERS))
-def test_every_candidate_registers_undos_before_its_steps(name: str) -> None:
+def _created_and_undone(n: Node) -> tuple[list[str], list[str]]:
+    cmds = n.host.cmds  # type: ignore[attr-defined]
+    created = [
+        c
+        for c in cmds
+        if re.search(
+            r"ip link add|wireguard-go'? -f|ip netns add|ip xfrm state add|ip addr add 10\.242|nft add table",
+            c,
+        )
+        and "printf" not in c
+    ]
+    return created, [c for c in cmds if "printf" in c]
+
+
+@pytest.mark.parametrize("name", sorted(ADDERS))
+def test_every_tunnel_technology_registers_undos_before_its_steps(name: str) -> None:
     a, b = nodes()
-    spec = Spec.parse(f"{name}:1:both" if name != "snat" else "snat::ens18")
-    cand = BUILDERS[name](a, b, spec, 1)
+    cand = select(a, b, open_group(a, b, name, "", 1), Spec.parse(f"{name}:1:both"))
     assert cand.targets
     for n in (a, b):
-        cmds = n.host.cmds  # type: ignore[attr-defined]
-        created = [
-            c
-            for c in cmds
-            if re.search(r"ip link add|ip netns add|ip xfrm state add|ip addr add 10\.242|nft add table", c)
-            and "printf" not in c
-        ]
-        undone = [c for c in cmds if "printf" in c]
-        assert len(undone) >= len(created) > 0 or name == "plain" or created == []
+        created, undone = _created_and_undone(n)
+        assert len(undone) >= len(created) > 0
+
+
+def test_plain_and_snat_candidates() -> None:
+    a, b = nodes()
+    assert plain(a, b, Spec.parse("plain::both"), 1).targets
+    cand = snat(a, b, Spec.parse("snat::ens18"), 2)
+    assert cand.client_ns and cand.targets
+    created, undone = _created_and_undone(a)
+    assert len(undone) >= len(created) > 0
+
+
+@pytest.mark.parametrize("name", ["ipsec", "kernel-wg"])
+def test_group_grows_and_never_rebuilds(name: str) -> None:
+    """1, 2, 4 tunnels on ens18, then ens19, then both NICs: tunnels are only ever added, never deleted in between."""
+    a, b = nodes()
+    g = open_group(a, b, name, "", 1)
+    for nic in ("ens18", "ens19", "both"):
+        for k in (1, 2, 4):
+            select(a, b, g, Spec(name, k, nic))
+    cmds = a.host.cmds  # type: ignore[attr-defined]
+    adds = [c for c in cmds if "ip link add" in c and "printf" not in c]
+    assert len(adds) == 8  # 4 on ens18 + 4 on ens19, built once each
+    assert not [c for c in cmds if ("ip link del" in c or "xfrm state delete" in c) and "printf" not in c]
+    assert [x.nic for x in g.tunnels] == ["ens18"] * 4 + ["ens19"] * 4
+    if name == "ipsec":  # ecmp: the route is re-pointed, its undo is registered once
+        routes = [c for c in cmds if "ip route replace 10.242." in c and "printf" not in c]
+        assert [c.count("nexthop") for c in routes] == [1, 2, 4, 1, 2, 4, 2, 4, 8]
+        assert len([c for c in cmds if "printf" in c and "ip route del 10.242." in c]) == 1
 
 
 def test_snat_refuses_without_forwarding() -> None:
     a, b = nodes(fwd="0")
     with pytest.raises(Infeasible):
-        BUILDERS["snat"](a, b, Spec.parse("snat::ens18"), 1)
+        snat(a, b, Spec.parse("snat::ens18"), 1)
+
+
+def test_plan_one_build_at_a_time(pytester: pytest.Pytester) -> None:
+    from cprf_network.plugin import _levels
+
+    assert _levels(1) == [1] and _levels(2) == [1, 2] and _levels(4) == [1, 2, 4] and _levels(3) == [1, 2, 3]
 
 
 def test_spec_parse() -> None:
@@ -134,12 +174,27 @@ def test_suite_matrix_rotation_and_dynamic_repetitions(pytester: pytest.Pytester
         @pytest.fixture(scope="session")
         def link(): return Link(None, None, ["ens18"])
 
-        @pytest.fixture(scope="session")
-        def candidates():
-            return {"plain:1:both": Candidate(Spec("plain"), 1, ["x"]), "kernel-wg:2:both": Candidate(Spec("kernel-wg", 2), 2, ["y"]),
-                    "snat:1:ens18": "forwarding is off"}
+        BUILDS = []
 
-        def fake(link, cand, test, streams, p):
+        @pytest.fixture(scope="session")
+        def group(request):
+            BUILDS.append(("up", request.param.key))
+            yield request.param
+            BUILDS.append(("down", request.param.key))
+
+        @pytest.fixture
+        def candidate(group, variant):
+            if variant.name == "snat":
+                return variant.label, "forwarding is off"
+            return variant.label + ("@end" if group.key.endswith("#end") else ""), Candidate(variant, 1, ["x"])
+
+        def pytest_sessionfinish(session):
+            ups = [k for e, k in BUILDS if e == "up"]
+            # every build exactly once, torn down before the next one comes up
+            assert len(ups) == len(set(ups)), BUILDS
+            assert all(BUILDS[i][0] != BUILDS[i + 1][0] for i in range(len(BUILDS) - 1)), BUILDS
+
+        def fake(link, cand, test, streams, p, bg=None):
             return Run(True, "", VALUES[cand.spec.name], 5.0, 0.5, {"ens18": 1.0}, {"p99_us": 20.0})
 
         t.run_once = fake
@@ -162,18 +217,24 @@ def test_suite_matrix_rotation_and_dynamic_repetitions(pytester: pytest.Pytester
     assert out.get("failed", 0) == 0
     rows = [json.loads(line) for line in res.read_text().splitlines()]
     thr = [x for x in rows if x["metric"] == "throughput"]
-    # identical values converge at n_min = 3: no more than 3 per cell, both directions and both candidates
+    # identical values converge at n_min = 3: no more than 3 per cell
     cells = {x["metadata"]["cell"] for x in thr}
-    assert len(cells) == 6  # per candidate: nup, ndown, rrul (rrul now records throughput too)
+    # variants: plain, kernel-wg at 1 and 2 tunnels (one growing build), plain again at the end; x nup, ndown, rrul
+    assert len(cells) == 12
     for c in cells:
         assert len([x for x in thr if x["metadata"]["cell"] == c]) == 3
     assert not [x for x in rows if x["metadata"].get("candidate") == "snat:1:ens18"]
+    order = []
+    for x in thr:
+        if not order or order[-1] != x["metadata"]["candidate"]:
+            order.append(x["metadata"]["candidate"])
+    assert order == ["plain:1:both", "kernel-wg:1:both", "kernel-wg:2:both", "plain:1:both@end"]
 
 
 def test_wireguard_behind_nat_is_initiator_only() -> None:
     a, b = nodes()
     a.host.cfg["behind_nat"] = True
-    BUILDERS["kernel-wg"](a, b, Spec.parse("kernel-wg:1:ens18"), 1)
+    select(a, b, open_group(a, b, "kernel-wg", "", 1), Spec.parse("kernel-wg:1:ens18"))
     a_set = next(c for c in a.host.cmds if " set " in c and "allowed-ips" in c)  # type: ignore[attr-defined]
     b_set = next(c for c in b.host.cmds if " set " in c and "allowed-ips" in c)  # type: ignore[attr-defined]
     assert "endpoint" in a_set and "persistent-keepalive 5" in a_set

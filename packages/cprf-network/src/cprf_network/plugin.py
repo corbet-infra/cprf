@@ -1,18 +1,19 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
-"""Network fixtures: 'link' (two hosts, tools, addresses, firewall hooks) and 'candidates' (the requested tunnels, all up at once so the order can be shuffled)."""
+"""Network fixtures: 'link' (two hosts, tools, addresses, firewall hooks) and 'group'/'candidate' (one build at a time; variants only re-point the traffic)."""
 
 from __future__ import annotations
 
 import shlex
 from collections.abc import Iterator
+from dataclasses import dataclass
 
 import pytest
 from cprf.session import Cprf
 from cprf.tools import ToolSpec
 
-from cprf_network.candidates import BUILDERS
+from cprf_network.candidates import ADDERS, open_group, plain, select, snat
 from cprf_network.measure import Link
-from cprf_network.model import Candidate, Infeasible, Node, Spec
+from cprf_network.model import Candidate, Group, Infeasible, Node, Spec
 from cprf_network.workloads import start_servers
 
 DEFAULT = "plain::both,geneve:1:both,kernel-wg:2:both,wireguard-go:2:both,ipsec:2:both,snat::ens18"
@@ -37,16 +38,6 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 def _specs(config: pytest.Config) -> list[Spec]:
     return [Spec.parse(s) for s in config.getoption("net_candidates").split(",") if s]
-
-
-def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
-    marked = {
-        a.strip()
-        for m in metafunc.definition.iter_markers("parametrize")
-        for a in (m.args[0] if isinstance(m.args[0], str) else ",".join(m.args[0])).split(",")
-    }
-    if "candidate_label" in metafunc.fixturenames and "candidate_label" not in marked:
-        metafunc.parametrize("candidate_label", [s.label for s in _specs(metafunc.config)])
 
 
 def _tools(ref: str) -> dict[str, ToolSpec]:
@@ -98,40 +89,138 @@ def link(cprf: Cprf, pytestconfig: pytest.Config) -> Link:
     b = _node(cprf, pytestconfig.getoption("net_b"), 2, nics, ref)
     _firewall(a, b)
     _firewall(b, a)
+    start_servers(b, Candidate(Spec("plain"), 0, []))  # host namespace, once: independent of every tunnel
     return Link(a, b, nics, pytestconfig.getoption("net_streams"))
 
 
-@pytest.fixture(scope="session")
-def candidates(link: Link, pytestconfig: pytest.Config) -> Iterator[dict[str, Candidate | str]]:
-    """label -> Candidate, or the reason it is infeasible here. All candidates are set up concurrently on both nodes
-    (each has its own indices, devices and ports) before the first cell. Torn down by the journal at session end."""
-    from concurrent.futures import ThreadPoolExecutor
+@dataclass
+class _GroupRun:
+    """One build on the link and the variants measured on it, in order."""
 
-    specs = _specs(pytestconfig)
+    key: str
+    kind: str  # plain | snat | tunnels
+    variants: list[Spec]
 
-    def build(item: tuple[int, Spec]) -> tuple[str, Candidate | str]:
-        idx, spec = item
-        try:
-            return spec.label, BUILDERS[spec.name](link.a, link.b, spec, idx)
-        except Infeasible as e:
-            return spec.label, str(e)
 
-    with ThreadPoolExecutor(max_workers=8) as ex:
-        built = dict(ex.map(build, list(enumerate(specs, start=1))))
-    out: dict[str, Candidate | str] = {}
-    for spec in specs:  # servers and reachability, in the order of the matrix
-        cand = built[spec.label]
-        if isinstance(cand, str):
-            out[spec.label] = cand
+def _levels(top: int) -> list[int]:
+    out, k = [], 1
+    while k < top:
+        out.append(k)
+        k *= 2
+    return out + [top]
+
+
+def _plan(config: pytest.Config) -> list[_GroupRun]:
+    """Order of the run: plain first, one group per tunnel technology (ens18 at 1, 2, 4 ... tunnels, then ens19, then both
+    NICs, all on the same growing build), snat, and plain again at the end as a drift reference."""
+    specs = _specs(config)
+    nic_order = {n: i for i, n in enumerate(config.getoption("net_nics").split(",") + ["both"])}
+    runs: list[_GroupRun] = []
+    plain = [s for s in specs if s.name == "plain"]
+    if plain:
+        runs.append(_GroupRun("plain", "plain", plain))
+    for name in ADDERS:
+        mine = [s for s in specs if s.name == name]
+        if not mine:
             continue
-        start_servers(link.b, cand)
+        seen: dict[str, Spec] = {}
+        for s in mine:
+            for k in _levels(s.tunnels):
+                v = Spec(name, k, s.nic, s.balance)
+                seen.setdefault(v.label, v)
+        ordered = sorted(seen.values(), key=lambda v: (nic_order.get(v.nic, 99), v.tunnels))
+        runs.append(_GroupRun(name, "tunnels", ordered))
+    for s in specs:
+        if s.name == "snat":
+            runs.append(_GroupRun(f"snat:{s.nic}", "snat", [s]))
+    if plain:
+        runs.append(_GroupRun("plain#end", "plain", plain))
+    return runs
 
-    def probe(label: str) -> tuple[str, Candidate | str]:
-        cand = built[label]
-        assert not isinstance(cand, str)
-        r = link.a.host.run(f"{cand.ns_prefix(1)}ping -c 3 -W 2 -i 0.3 {cand.targets[0]}", check=False)
-        return label, cand if r.rc == 0 else f"no reachability to {cand.targets[0]}"
 
-    with ThreadPoolExecutor(max_workers=8) as ex:
-        out.update(dict(ex.map(probe, [s.label for s in specs if s.label not in out])))
-    yield {s.label: out[s.label] for s in specs}
+def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
+    if "candidate" in metafunc.fixturenames:
+        params = [(r, v) for r in _plan(metafunc.config) for v in r.variants]
+        metafunc.parametrize(
+            ["group", "variant"],
+            params,
+            indirect=["group"],
+            scope="session",
+            ids=[f"{r.key}/{v.label}" for r, v in params],
+        )
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """One build at a time: every group's cells stay together and its variants run in plan order (1, 2, 4 tunnels ...);
+    the order inside one variant stays as other plugins (pytest-randomly) chose it."""
+    pos = {
+        (r.key, v.label): (gi, vi) for gi, r in enumerate(_plan(config)) for vi, v in enumerate(r.variants)
+    }
+
+    def key(item: pytest.Item) -> tuple[int, int]:
+        cs = getattr(item, "callspec", None)
+        if cs is None or "group" not in cs.params:
+            return (-1, -1)
+        return pos.get((cs.params["group"].key, cs.params["variant"].label), (-1, -1))
+
+    items.sort(key=key)
+
+
+class _Live:
+    def __init__(self, link: Link, run: _GroupRun, idx: int) -> None:
+        self.link, self.run, self.idx = link, run, idx
+        self.group: Group | None = None
+        self.snat: Candidate | str | None = None
+        self.current: tuple[str, Candidate | str] | None = None
+
+    def get(self, v: Spec) -> Candidate | str:
+        if self.current and self.current[0] == v.label:
+            return self.current[1]
+        a, b = self.link.a, self.link.b
+        try:
+            if self.run.kind == "plain":
+                cand: Candidate | str = plain(a, b, v, self.idx)
+            elif self.run.kind == "snat":
+                if self.snat is None:
+                    self.snat = snat(a, b, v, self.idx)
+                    if not isinstance(self.snat, str):
+                        start_servers(b, self.snat)
+                cand = self.snat
+            else:
+                assert self.group is not None
+                cand = select(a, b, self.group, v)
+        except Infeasible as e:
+            cand = str(e)
+        if not isinstance(cand, str):
+            r = a.host.run(f"{cand.ns_prefix(1)}ping -c 2 -W 2 -i 0.2 {cand.targets[0]}", check=False)
+            if r.rc != 0:
+                cand = f"no reachability to {cand.targets[0]}"
+        self.current = (v.label, cand)
+        return cand
+
+
+@pytest.fixture(scope="session")
+def group(request: pytest.FixtureRequest, link: Link) -> Iterator[_Live]:
+    """ONE build (a tunnel technology, or snat) exists at a time. Its steps are undone exactly, from the journal marks
+    taken before it, as soon as its last variant is measured; the next build starts on a clean link."""
+    run: _GroupRun = request.param
+    idx = [r.key for r in _plan(request.config)].index(run.key) + 1
+    marks = (link.a.journal.mark(), link.b.journal.mark())
+    servers = set(link.b.servers)
+    live = _Live(link, run, idx)
+    if run.kind == "tunnels":
+        live.group = open_group(link.a, link.b, run.key, run.variants[0].balance, idx)
+    try:
+        yield live
+    finally:
+        link.a.journal.rollback(marks[0])
+        link.b.journal.rollback(marks[1])
+        link.b.servers = servers
+
+
+@pytest.fixture
+def candidate(group: _Live, variant: Spec) -> tuple[str, Candidate | str]:
+    """(label, the variant ready to measure, or why it is infeasible here)."""
+    label = variant.label + ("@end" if group.run.key.endswith("#end") else "")
+    return label, group.get(variant)

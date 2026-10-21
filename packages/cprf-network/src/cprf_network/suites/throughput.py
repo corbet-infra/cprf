@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
-"""Throughput, CPU-s/GB and latency under load for every candidate. Matrix by parametrize; order by pytest-randomly; repetitions stop when converged."""
+"""Throughput, CPU-s/GB and latency under load for every candidate. One build at a time (see plugin.group); inside a variant the
+cells are shuffled by pytest-randomly; repetitions stop when converged."""
 
 from __future__ import annotations
 
@@ -7,11 +8,12 @@ import pytest
 from cprf.session import Cprf
 from cprf.validity import converged
 
-from cprf_network.measure import Link, metadata, run_once
+from cprf_network.measure import Background, Link, metadata, run_once
 from cprf_network.model import Candidate
 
 TESTS = ["tcp_nup", "tcp_ndown", "rrul", "lat"]
 QUICK = {"tcp_nup", "rrul"}
+_BG: dict[str, Background] = {}  # one background sample per variant, dropped after an invalid run
 
 
 @pytest.mark.parametrize("test", TESTS)
@@ -19,12 +21,11 @@ def test_cell(
     cprf: Cprf,
     request: pytest.FixtureRequest,
     link: Link,
-    candidates: dict[str, Candidate | str],
-    candidate_label: str,
+    candidate: tuple[str, Candidate | str],
     test: str,
     rep: int,
 ) -> None:
-    cand = candidates[candidate_label]
+    candidate_label, cand = candidate
     if isinstance(cand, str):
         pytest.skip(f"{candidate_label} infeasible: {cand}")
     p = cprf.profile
@@ -32,12 +33,18 @@ def test_cell(
         pytest.skip("not selected by --net-tests")
     if p.name == "quick" and test not in QUICK:
         pytest.skip("not in the quick profile")
+    if test == "lat" and cand.spec.tunnels > 1:
+        pytest.skip("idle latency does not depend on the tunnel count; measured at 1 tunnel")
     metric = "throughput" if test in ("tcp_nup", "tcp_ndown", "rrul") else "latency_p99_us"
     cell = cprf.meta(request)["cell"]
     if converged(cprf.sink.valid(cell, metric), p):
         pytest.skip("converged")
     for attempt in range(4):
-        r = run_once(link, cand, test, link.flent_streams, p)
+        r = run_once(link, cand, test, link.flent_streams, p, _BG.get(candidate_label))
+        if r.valid and r.bg is not None:
+            _BG[candidate_label] = r.bg
+        else:
+            _BG.pop(candidate_label, None)
         extra = {
             **metadata(r),
             "candidate": candidate_label,

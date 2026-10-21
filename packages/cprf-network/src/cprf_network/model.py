@@ -32,7 +32,8 @@ class Node:
         """Start a background process under setsid; its pid file lives in the journal directory; the undo kills only that pid, after checking its command line."""
         pid = f"{self.journal.dir}/{name}.pid"
         self.step(
-            f"setsid sh -c '{cmd} >/dev/null 2>&1 & echo $! > {pid}' </dev/null >/dev/null 2>&1; sleep 0.5",
+            f"setsid sh -c '{cmd} >/dev/null 2>&1 & echo $! > {pid}' </dev/null >/dev/null 2>&1; "
+            f'for i in $(seq 1 40); do p=$(cat {pid} 2>/dev/null); [ -n "$p" ] && kill -0 "$p" 2>/dev/null && break; sleep 0.05; done',
             f'p=$(cat {pid} 2>/dev/null); [ -n "$p" ] && grep -q {marker} /proc/$p/cmdline 2>/dev/null && kill $p; true',
         )
 
@@ -84,6 +85,25 @@ class Candidate:
     def ns_prefix(self, role: int) -> str:
         ns = self.client_ns if role == 1 else self.server_ns
         return f"ip netns exec {ns} " if ns else ""
+
+
+@dataclass
+class Tunnel:
+    t: int  # number inside the group (addresses, ports, if_ids derive from it)
+    nic: str
+    dev: str
+
+
+@dataclass
+class Group:
+    """All tunnels of one technology on a link. They are only ever added (grow) and torn down together at the end."""
+
+    name: str
+    idx: int
+    balance: str  # ecmp | fanout
+    mtu: int
+    tunnels: list[Tunnel] = field(default_factory=list)
+    routed: bool = False
 
 
 def nics_of(spec: Spec, nics: list[str]) -> list[str]:

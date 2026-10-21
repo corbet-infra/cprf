@@ -28,6 +28,19 @@ class Journal:
             self.undo(undo)
         return self.host.run(do, check=check).out
 
+    def mark(self) -> int:
+        """Number of undos registered so far; rollback(mark) undoes only what came after it."""
+        return int(self.host.sh(f"wc -l < {shlex.quote(self.file)}") or 0)
+
+    def rollback(self, mark: int) -> None:
+        """Run the undos registered after `mark` in reverse order, each independently, and drop them from the journal."""
+        f = shlex.quote(self.file)
+        self.host.run(
+            f'tail -n +{mark + 1} {f} | tac | while IFS= read -r l; do sh -c "$l" >/dev/null 2>&1 || true; done; '
+            f"head -n {mark} {f} > {f}.tmp && mv {f}.tmp {f}",
+            check=False,
+        )
+
     def replay(self) -> None:
         """Run the undos in reverse order, each independently; a failing undo does not stop the rest."""
         self.host.run(

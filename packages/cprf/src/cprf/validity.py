@@ -17,14 +17,14 @@ class Profile:
     spread: float  # relative (max-min)/mean at which repetitions stop early
     duration: int
     bg_seconds: int
-    omit: int = 2  # seconds of load ignored at the start
+    omit: float = 2  # seconds of load ignored at the start
     bg_max_busy: float = 0.5  # busy cores per vCPU in the pre-run window
     bg_max_rate: float = 0.02  # background traffic as a share of the measured rate
 
 
 QUICK = Profile("quick", 1, 1, 1.0, 5, 5)
 DECIDE = Profile("decide", 3, 5, 0.10, 10, 10)
-FAST = Profile("fast", 2, 3, 0.05, 5, 2, omit=1)
+FAST = Profile("fast", 2, 3, 0.05, 4, 2, omit=0.5)  # 4 s runs leave a 2.5 s CPU window
 PROFILES = {"quick": QUICK, "decide": DECIDE, "fast": FAST}
 
 

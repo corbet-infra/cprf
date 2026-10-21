@@ -1,12 +1,19 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
-"""Link candidates. Own part: the tunnel/NIC setups, because no framework knows them. Every step registers its undo first (journal)."""
+"""Link candidates. Own part: the tunnel/NIC setups, because no framework knows them. Every step registers its undo first (journal).
+
+One Group per technology: its tunnels are ADDED one at a time per NIC and never rebuilt; a variant (NICs, tunnels per NIC)
+only selects which tunnels carry the traffic (the multipath route for ecmp, the target list for fanout). So 1, 2, 4 tunnels
+on ens18, ens19 and both NICs are measured from a single, growing build."""
 
 from __future__ import annotations
 
 import secrets
 from collections.abc import Callable
 
-from cprf_network.model import Candidate, Infeasible, Node, Spec, nics_of
+from cprf_network.model import Candidate, Group, Infeasible, Node, Spec, Tunnel, nics_of
+
+ROUTE_BALANCE = {"ipsec": "ecmp", "geneve": "ecmp", "kernel-wg": "fanout", "wireguard-go": "fanout"}
+MTU = {"ipsec": 1420, "geneve": 1450, "kernel-wg": 1420, "wireguard-go": 1420}
 
 
 def _tun_ip(idx: int, t: int, role: int) -> str:
@@ -14,129 +21,132 @@ def _tun_ip(idx: int, t: int, role: int) -> str:
     return f"10.241.{k // 64}.{(k % 64) * 4 + role}"
 
 
-def _nic_for(t: int, nics: list[str]) -> str:
-    return nics[(t - 1) % len(nics)]
-
-
-def _pair(a: Node, b: Node, spec: Spec) -> list[tuple[int, str, str, str]]:
-    """Tunnels as (number, nic, A address on that NIC, B address on that NIC)."""
-    nics = nics_of(spec, a.nics)
-    total = spec.tunnels * len(nics)
-    return [
-        (t, _nic_for(t, nics), a.addr[_nic_for(t, nics)], b.addr[_nic_for(t, nics)])
-        for t in range(1, total + 1)
-    ]
-
-
-def _inner_up(n: Node, dev: str, idx: int, t: int, mtu: int = 1420) -> None:
+def _inner_up(n: Node, dev: str, idx: int, t: int, mtu: int) -> None:
     n.step(f"ip addr add {_tun_ip(idx, t, n.role)}/30 dev {dev} && ip link set {dev} mtu {mtu} up")
 
 
-def _targets(
-    spec: Spec, idx: int, total: int, devs_b: list[str], default: str, nodes: tuple[Node, Node]
-) -> list[str]:
-    balance = spec.balance or default
-    if balance != "ecmp":
-        return [_tun_ip(idx, t, 2) for t in range(1, total + 1)]
-    # one loopback /32 per node, a multipath route over the tunnel devices (flows are spread by the kernel hash)
-    for n, peer in ((nodes[0], 2), (nodes[1], 1)):
-        n.step(f"ip addr add 10.242.{idx}.{n.role}/32 dev lo", f"ip addr del 10.242.{idx}.{n.role}/32 dev lo")
-        nh = " ".join(
-            f"nexthop via {_tun_ip(idx, t, peer)} dev {devs_b[t - 1]} weight 1" for t in range(1, total + 1)
+def _add_wg(a: Node, b: Node, g: Group, t: int, nic: str, go: bool) -> str:
+    dev = f"cp{'g' if go else 'k'}{g.idx}_{t}"
+    pubs: dict[int, str] = {}
+    for n in (a, b):
+        key = f"{n.journal.dir}/{dev}.key"
+        if go:
+            n.step(
+                f"setsid sh -c '{n.tool('wireguard-go')} -f {dev} >{n.journal.dir}/{dev}.log 2>&1 & echo $! > {n.journal.dir}/{dev}.pid' </dev/null >/dev/null 2>&1; "
+                f"for i in $(seq 1 25); do ip link show {dev} >/dev/null 2>&1 && break; sleep 0.2; done; ip link show {dev} >/dev/null",
+                f'p=$(cat {n.journal.dir}/{dev}.pid 2>/dev/null); [ -n "$p" ] && grep -q wireguard-go /proc/$p/cmdline 2>/dev/null && kill $p; ip link del {dev} 2>/dev/null',
+            )
+        else:
+            n.step(f"ip link add {dev} type wireguard", f"ip link del {dev}")
+        n.step(f"umask 077; {n.tool('wg')} genkey > {key}")
+        pubs[n.role] = n.host.sh(f"{n.tool('wg')} pubkey < {key}")
+    port = 53000 + g.idx * 16 + t
+    for n, peer in ((a, b), (b, a)):
+        key = f"{n.journal.dir}/{dev}.key"
+        # A node behind NAT (inventory: behind_nat = true) is never an endpoint: the other side only listens and learns it
+        # from the first packet; the NAT'd node sends a persistent keepalive so the mapping stays open.
+        endpoint = "" if peer.host.cfg.get("behind_nat") else f" endpoint {peer.addr[nic]}:{port}"
+        keepalive = " persistent-keepalive 5" if n.host.cfg.get("behind_nat") else ""
+        n.step(
+            f"{n.tool('wg')} set {dev} listen-port {port} private-key {key} peer {pubs[peer.role]} "
+            f"allowed-ips {_tun_ip(g.idx, t, peer.role)}/32{endpoint}{keepalive}"
         )
-        n.step(f"ip route replace 10.242.{idx}.{peer}/32 {nh}", f"ip route del 10.242.{idx}.{peer}/32")
-    return [f"10.242.{idx}.2"]
+        _inner_up(n, dev, g.idx, t, g.mtu)
+    return dev
+
+
+def _add_ipsec(a: Node, b: Node, g: Group, t: int, nic: str) -> str:
+    """Static XFRM, AES-GCM-256, one xfrm interface (if_id) per tunnel: the same data path as IKE-keyed production."""
+    ifid = 1000 + g.idx * 16 + t
+    dev = f"cpx{g.idx}_{t}"
+    kf, kr = secrets.token_hex(36), secrets.token_hex(36)
+    for n, src, dst, kout, kin in (
+        (a, a.addr[nic], b.addr[nic], kf, kr),
+        (b, b.addr[nic], a.addr[nic], kr, kf),
+    ):
+        n.step(
+            f"modprobe esp4 2>/dev/null; modprobe xfrm_interface 2>/dev/null; ip link add {dev} type xfrm dev {n.d(nic)} if_id {ifid}",
+            f"ip link del {dev}",
+        )
+        _inner_up(n, dev, g.idx, t, g.mtu)
+        spi_out = 0x4E420000 + ifid * 2 + (0 if n.role == 1 else 1)
+        spi_in = 0x4E420000 + ifid * 2 + (1 if n.role == 1 else 0)
+        for s, d, spi, key in ((src, dst, spi_out, kout), (dst, src, spi_in, kin)):
+            n.step(
+                f"ip xfrm state add src {s} dst {d} proto esp spi {spi} reqid {ifid} mode tunnel aead 'rfc4106(gcm(aes))' 0x{key} 128 if_id {ifid}",
+                f"ip xfrm state delete src {s} dst {d} proto esp spi {spi}",
+            )
+        for direction, ps, pd in (("out", src, dst), ("in", dst, src), ("fwd", dst, src)):
+            n.step(
+                f"ip xfrm policy add src 0.0.0.0/0 dst 0.0.0.0/0 dir {direction} tmpl src {ps} dst {pd} proto esp reqid {ifid} mode tunnel if_id {ifid}",
+                f"ip xfrm policy delete src 0.0.0.0/0 dst 0.0.0.0/0 dir {direction} if_id {ifid}",
+            )
+    return dev
+
+
+def _add_geneve(a: Node, b: Node, g: Group, t: int, nic: str) -> str:
+    dev = f"cpe{g.idx}_{t}"
+    for n, remote in ((a, b.addr[nic]), (b, a.addr[nic])):
+        n.step(
+            f"modprobe geneve 2>/dev/null; ip link add {dev} type geneve id {7000 + g.idx * 16 + t} remote {remote} dstport {6081 + t - 1}",
+            f"ip link del {dev}",
+        )
+        _inner_up(n, dev, g.idx, t, g.mtu)
+        n.step(f"sysctl -qw net.ipv4.conf.{dev}.rp_filter=0")
+    return dev
+
+
+ADDERS: dict[str, Callable[[Node, Node, Group, int, str], str]] = {
+    "kernel-wg": lambda a, b, g, t, nic: _add_wg(a, b, g, t, nic, go=False),
+    "wireguard-go": lambda a, b, g, t, nic: _add_wg(a, b, g, t, nic, go=True),
+    "ipsec": _add_ipsec,
+    "geneve": _add_geneve,
+}
+
+
+def open_group(a: Node, b: Node, name: str, balance: str, idx: int) -> Group:
+    """An empty group for a tunnel technology; tunnels are added by grow()."""
+    if name not in ADDERS:
+        raise ValueError(f"{name} has no tunnels; use plain() or snat()")
+    return Group(name, idx, balance or ROUTE_BALANCE[name], MTU[name])
+
+
+def grow(a: Node, b: Node, g: Group, nic: str, per_nic: int) -> None:
+    """Add tunnels on `nic` until it has `per_nic` of them. Existing tunnels are kept as they are."""
+    have = [x for x in g.tunnels if x.nic == nic]
+    for _ in range(len(have), per_nic):
+        t = len(g.tunnels) + 1
+        g.tunnels.append(Tunnel(t, nic, ADDERS[g.name](a, b, g, t, nic)))
+
+
+def select(a: Node, b: Node, g: Group, spec: Spec) -> Candidate:
+    """The variant `spec` (its NICs, its tunnels per NIC) on an existing group: grows it if needed, then points the traffic
+    at exactly those tunnels. Nothing is torn down between variants."""
+    nics = nics_of(spec, a.nics)
+    for nic in nics:
+        grow(a, b, g, nic, spec.tunnels)
+    active = [x for nic in nics for x in [y for y in g.tunnels if y.nic == nic][: spec.tunnels]]
+    if g.balance != "ecmp":
+        targets = [_tun_ip(g.idx, x.t, 2) for x in active]
+    else:
+        # one loopback /32 per node, a multipath route over the active tunnels (flows are spread by the kernel hash)
+        for n, peer in ((a, 2), (b, 1)):
+            if not g.routed:
+                n.step(
+                    f"ip addr add 10.242.{g.idx}.{n.role}/32 dev lo",
+                    f"ip addr del 10.242.{g.idx}.{n.role}/32 dev lo",
+                )
+            nh = " ".join(f"nexthop via {_tun_ip(g.idx, x.t, peer)} dev {x.dev} weight 1" for x in active)
+            undo = None if g.routed else f"ip route del 10.242.{g.idx}.{peer}/32"
+            n.step(f"ip route replace 10.242.{g.idx}.{peer}/32 {nh}", undo)
+        g.routed = True
+        targets = [f"10.242.{g.idx}.2"]
+    s = Spec(spec.name, spec.tunnels, spec.nic, g.balance)
+    return Candidate(s, g.idx, targets, mtu=g.mtu)
 
 
 def plain(a: Node, b: Node, spec: Spec, idx: int) -> Candidate:
     return Candidate(spec, idx, [b.addr[n] for n in nics_of(spec, b.nics)])
-
-
-def kernel_wg(a: Node, b: Node, spec: Spec, idx: int, go: bool = False) -> Candidate:
-    devs: list[str] = []
-    pairs = _pair(a, b, spec)
-    for t, _nic, _addr_a, _addr_b in pairs:
-        dev = f"cp{'g' if go else 'k'}{idx}_{t}"
-        devs.append(dev)
-        pubs: dict[int, str] = {}
-        for n in (a, b):
-            key = f"{n.journal.dir}/{dev}.key"
-            if go:
-                n.step(
-                    f"setsid sh -c '{n.tool('wireguard-go')} -f {dev} >{n.journal.dir}/{dev}.log 2>&1 & echo $! > {n.journal.dir}/{dev}.pid' </dev/null >/dev/null 2>&1; "
-                    f"for i in $(seq 1 25); do ip link show {dev} >/dev/null 2>&1 && break; sleep 0.2; done; ip link show {dev} >/dev/null",
-                    f'p=$(cat {n.journal.dir}/{dev}.pid 2>/dev/null); [ -n "$p" ] && grep -q wireguard-go /proc/$p/cmdline 2>/dev/null && kill $p; ip link del {dev} 2>/dev/null',
-                )
-            else:
-                n.step(f"ip link add {dev} type wireguard", f"ip link del {dev}")
-            n.step(f"umask 077; {n.tool('wg')} genkey > {key}")
-            pubs[n.role] = n.host.sh(f"{n.tool('wg')} pubkey < {key}")
-        for n, peer in ((a, b), (b, a)):
-            nic = pairs[t - 1][1]
-            port = 53000 + idx * 16 + t
-            key = f"{n.journal.dir}/{dev}.key"
-            # A node behind NAT (inventory: behind_nat = true) is never an endpoint: the other side only listens and learns it
-            # from the first packet; the NAT'd node sends a persistent keepalive so the mapping stays open.
-            endpoint = "" if peer.host.cfg.get("behind_nat") else f" endpoint {peer.addr[nic]}:{port}"
-            keepalive = " persistent-keepalive 5" if n.host.cfg.get("behind_nat") else ""
-            n.step(
-                f"{n.tool('wg')} set {dev} listen-port {port} private-key {key} peer {pubs[peer.role]} "
-                f"allowed-ips {_tun_ip(idx, t, peer.role)}/32{endpoint}{keepalive}"
-            )
-            _inner_up(n, dev, idx, t)
-    return Candidate(spec, idx, _targets(spec, idx, len(pairs), devs, "fanout", (a, b)), mtu=1420)
-
-
-def wireguard_go(a: Node, b: Node, spec: Spec, idx: int) -> Candidate:
-    return kernel_wg(a, b, spec, idx, go=True)
-
-
-def ipsec(a: Node, b: Node, spec: Spec, idx: int) -> Candidate:
-    """Static XFRM, AES-GCM-256, one xfrm interface (if_id) per tunnel: the same data path as IKE-keyed production."""
-    devs: list[str] = []
-    pairs = _pair(a, b, spec)
-    for t, nic, addr_a, addr_b in pairs:
-        ifid = 1000 + idx * 16 + t
-        dev = f"cpx{idx}_{t}"
-        devs.append(dev)
-        kf, kr = secrets.token_hex(36), secrets.token_hex(36)
-        for n, src, dst, kout, kin in ((a, addr_a, addr_b, kf, kr), (b, addr_b, addr_a, kr, kf)):
-            n.step(
-                f"modprobe esp4 2>/dev/null; modprobe xfrm_interface 2>/dev/null; ip link add {dev} type xfrm dev {n.d(nic)} if_id {ifid}",
-                f"ip link del {dev}",
-            )
-            _inner_up(n, dev, idx, t)
-            spi_out, spi_in = (
-                0x4E420000 + ifid * 2 + (0 if n.role == 1 else 1),
-                0x4E420000 + ifid * 2 + (1 if n.role == 1 else 0),
-            )
-            for s, d, spi, key in ((src, dst, spi_out, kout), (dst, src, spi_in, kin)):
-                n.step(
-                    f"ip xfrm state add src {s} dst {d} proto esp spi {spi} reqid {ifid} mode tunnel aead 'rfc4106(gcm(aes))' 0x{key} 128 if_id {ifid}",
-                    f"ip xfrm state delete src {s} dst {d} proto esp spi {spi}",
-                )
-            for direction, ps, pd in (("out", src, dst), ("in", dst, src), ("fwd", dst, src)):
-                n.step(
-                    f"ip xfrm policy add src 0.0.0.0/0 dst 0.0.0.0/0 dir {direction} tmpl src {ps} dst {pd} proto esp reqid {ifid} mode tunnel if_id {ifid}",
-                    f"ip xfrm policy delete src 0.0.0.0/0 dst 0.0.0.0/0 dir {direction} if_id {ifid}",
-                )
-    return Candidate(spec, idx, _targets(spec, idx, len(pairs), devs, "ecmp", (a, b)), mtu=1420)
-
-
-def geneve(a: Node, b: Node, spec: Spec, idx: int) -> Candidate:
-    devs: list[str] = []
-    pairs = _pair(a, b, spec)
-    for t, _nic, addr_a, addr_b in pairs:
-        dev = f"cpe{idx}_{t}"
-        devs.append(dev)
-        for n, remote in ((a, addr_b), (b, addr_a)):
-            n.step(
-                f"modprobe geneve 2>/dev/null; ip link add {dev} type geneve id {7000 + idx * 16 + t} remote {remote} dstport {6081 + t - 1}",
-                f"ip link del {dev}",
-            )
-            _inner_up(n, dev, idx, t, mtu=1450)
-            n.step(f"sysctl -qw net.ipv4.conf.{dev}.rp_filter=0")
-    return Candidate(spec, idx, _targets(spec, idx, len(pairs), devs, "ecmp", (a, b)), mtu=1450)
 
 
 def snat(a: Node, b: Node, spec: Spec, idx: int) -> Candidate:
@@ -180,13 +190,3 @@ def snat(a: Node, b: Node, spec: Spec, idx: int) -> Candidate:
                 )
         targets.append(f"10.243.{idx}.{20 + i}")
     return Candidate(spec, idx, targets, client_ns=ns, server_ns=ns)
-
-
-BUILDERS: dict[str, Callable[[Node, Node, Spec, int], Candidate]] = {
-    "plain": plain,
-    "kernel-wg": kernel_wg,
-    "wireguard-go": wireguard_go,
-    "ipsec": ipsec,
-    "geneve": geneve,
-    "snat": snat,
-}
