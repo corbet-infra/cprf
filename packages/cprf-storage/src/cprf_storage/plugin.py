@@ -15,8 +15,10 @@ import pytest
 from cprf.session import Cprf
 from cprf.tools import ToolSpec
 
+from cprf_storage import ceph as _ceph  # noqa: F401  (registers the ceph stack)
 from cprf_storage import netem
 from cprf_storage.model import Ctx, Refused, Target
+from cprf_storage.stacks import Member, Stack, deploy, env_names
 from cprf_storage.targets import BUILDERS
 
 DEFAULT_JOBS = "seqread,seqwrite,randread4k,randwrite4k,randrw4k"
@@ -59,11 +61,13 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
         metafunc.parametrize("target_label", list(_config(metafunc.config)))
 
 
-def _config(config: pytest.Config) -> dict[str, dict[str, Any]]:
+def _toml(config: pytest.Config) -> dict[str, Any]:
     path = config.getoption("sto_config")
-    if not path:
-        return {}
-    targets: dict[str, dict[str, Any]] = tomllib.loads(Path(path).read_text()).get("targets", {})
+    return tomllib.loads(Path(path).read_text()) if path else {}
+
+
+def _config(config: pytest.Config) -> dict[str, dict[str, Any]]:
+    targets: dict[str, dict[str, Any]] = _toml(config).get("targets", {})
     only = config.getoption("sto_targets")
     return {k: v for k, v in targets.items() if not only or k in only.split(",")}
 
@@ -81,6 +85,19 @@ def tool_specs(ref: str) -> dict[str, ToolSpec]:
         "geesefs": ToolSpec("geesefs", nix=f"{ref}#geesefs"),
         "rbd": ToolSpec("rbd", order=["system"]),
         "tc": ToolSpec("tc", nix=f"{ref}#iproute2", version_cmd="-V", order=["system", "nix"]),
+        # the stacks (stacks.py, ceph.py)
+        "rustfs": ToolSpec("rustfs", nix=f"{ref}#rustfs"),
+        "weed": ToolSpec("weed", nix=f"{ref}#seaweedfs", version_cmd="version"),
+        "valkey-server": ToolSpec("valkey-server", nix=f"{ref}#valkey"),
+        "ceph": ToolSpec("ceph", nix=f"{ref}#ceph"),
+        # VersityGW as at home (v1.9.0: the truncated-PUT fix #2414; nixpkgs has 1.8.0): the upstream release, checked by its sha256
+        "versitygw": ToolSpec(
+            "versitygw",
+            url="https://github.com/versity/versitygw/releases/download/v1.9.0/versitygw_v1.9.0_Linux_x86_64.tar.gz",
+            sha256="0c28ccda3452451d7c71a0427f6aa7d0db5cac5e2b98a8e4dd2970967e1aadc1",
+            member="versitygw_v1.9.0_Linux_x86_64/versitygw",
+            order=["pinned"],
+        ),
     }
 
 
@@ -104,13 +121,61 @@ def storage_tools(cprf: Cprf, pytestconfig: pytest.Config) -> Tools:
 
 
 @pytest.fixture(scope="session")
+def storage_stacks(cprf: Cprf, storage_tools: Tools, pytestconfig: pytest.Config) -> dict[str, Stack | str]:
+    """name -> Stack (its daemons running), or the reason it is not available. Torn down by the journal at session end."""
+    out: dict[str, Stack | str] = {}
+    # only the stacks the selected targets use (all of them without --sto-targets)
+    used = {t["stack"] for t in _config(pytestconfig).values() if "stack" in t}
+    for name, spec in _toml(pytestconfig).get("stacks", {}).items():
+        if pytestconfig.getoption("sto_targets") and name not in used:
+            continue
+        members = []
+        for host in spec["hosts"]:
+            h = cprf.host(host)
+            addr = h.cfg.get("backbone") or h.cfg.get("addr", {}).get(spec.get("nic", ""), "")
+            if not addr:
+                out[name] = f"{host} has no `backbone` address in the inventory"
+                break
+            root = f"{spec.get('data_root', h.cfg.get('data_root', '/var/tmp'))}/cprf-{cprf.run_id}-{name}"
+            members.append(Member(host, h, cprf.journal(host), addr, root, partial(storage_tools.path, host)))
+        else:
+            try:
+                out[name] = deploy(name, spec, members)
+            except Refused as e:
+                out[name] = str(e)
+    return out
+
+
+@pytest.fixture(scope="session")
 def storage(
-    cprf: Cprf, storage_tools: Tools, pytestconfig: pytest.Config
+    cprf: Cprf, storage_tools: Tools, pytestconfig: pytest.Config, storage_stacks: dict[str, Stack | str]
 ) -> Iterator[dict[str, Target | str]]:
-    """label -> Target, or the reason it is not available here. Torn down by the journal at session end."""
+    """label -> Target, or the reason it is not available here. Torn down by the journal at session end.
+    The stacks of the config ([stacks.NAME]) come up first; a target with `stack = NAME` gets its endpoint and credentials."""
     out: dict[str, Target | str] = {}
     built: dict[str, Target] = {}
+    stacks = storage_stacks
+    env: dict[str, str] = {**os.environ}
+    for st in stacks.values():
+        if isinstance(st, Stack):
+            env |= st.env
     for name, spec in _config(pytestconfig).items():
+        ref = spec.get("stack")
+        if ref:
+            found = stacks.get(ref, "not in the config")
+            if not isinstance(found, Stack):
+                out[name] = f"stack {ref} is not available: {found}"
+                continue
+            st = found
+            ak, sk = env_names(ref)
+            spec = {
+                "endpoint": st.endpoints.get("s3", ""),
+                "access_key_env": ak,
+                "secret_key_env": sk,
+                "meta_url_env": f"CPRF_{ref.upper().replace('-', '_')}_META",
+                "host": spec.get("host", st.members[0].name),
+                **spec,
+            }
         host = spec["host"]
         h = cprf.host(host)
         ctx = Ctx(
@@ -118,7 +183,7 @@ def storage(
             cprf.journal(host),
             cprf.run_id,
             partial(storage_tools.path, host),
-            os.environ,
+            env,
             built,
             h.cfg.get("mount_root", "/run/cprf-mnt"),
         )

@@ -2,7 +2,7 @@
 name = "cprf-workspace"
 version = "0"
 requires-python = ">=3.12"
-dependencies = ["cprf", "cprf-network"]
+dependencies = ["cprf", "cprf-network", "cprf-storage"]
 
 [tool.uv.workspace]
 members = ["packages/*"]

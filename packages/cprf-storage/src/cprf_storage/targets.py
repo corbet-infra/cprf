@@ -167,7 +167,7 @@ def build_juicefs(ctx: Ctx, name: str, spec: dict[str, Any]) -> Target:
     h, j = ctx.host, ctx.journal
     s3 = _s3_of(ctx, spec)
     jfs = ctx.tool("juicefs")
-    meta = spec["meta_url"].format(run_id=ctx.run_id)
+    meta = spec.get("meta_url", "").format(run_id=ctx.run_id)
     if "meta_url_env" in spec:
         meta = ctx.secret(spec["meta_url_env"]).format(run_id=ctx.run_id)
     mp = ctx.mountpoint(name)

@@ -354,7 +354,7 @@ def test_cell_runs_through_pytest_and_the_report_renders(pytester: pytest.Pytest
     )
     out = tmp_path / "out.jsonl"
     r = pytester.runpytest(
-        "-p", "cprf_storage.plugin", "-p", "no:randomly", "-p", "no:cprf_network", "--cprf-inventory", "inv.toml", "--sto-config", "sto.toml",
+        "-p", "no:randomly", "-p", "no:cprf_network", "--cprf-inventory", "inv.toml", "--sto-config", "sto.toml",
         "--cprf-results", str(out), "--cprf-profile", "quick", "--cprf-bg-seconds", "1",
         "--cprf-state-dir", str(tmp_path / "state"), "--cprf-no-verify",
     )  # fmt: skip

@@ -18,8 +18,9 @@ class ToolSpec:
         default_factory=list
     )  # other names the same program goes by (e.g. warp / minio-warp)
     version_cmd: str = "--version"
-    url: str = ""  # pinned static binary (optional)
-    sha256: str = ""
+    url: str = ""  # pinned static binary (optional), or a .tar.gz release archive holding it (see member)
+    sha256: str = ""  # of the file at url (the archive, when member is set)
+    member: str = ""  # path of the binary inside the .tar.gz at url
     nix: str = ""  # installable, e.g. "github:NixOS/nixpkgs/<rev>#iperf3"
     order: list[str] = field(default_factory=lambda: ["pinned", "system", "nix"])
 
@@ -50,9 +51,14 @@ def resolve(host: Host, spec: ToolSpec, journal: Journal | None = None) -> Resol
         if provider == "pinned" and spec.url and spec.sha256:
             dest = f"{CACHE}/{spec.sha256}/{spec.exe}"
             if not host.exists(dest):
+                get = f"curl -fsSL {shlex.quote(spec.url)} -o {dest}.dl && echo '{spec.sha256}  {dest}.dl' | sha256sum -c - >/dev/null"
+                take = (
+                    f"tar -xzOf {dest}.dl {shlex.quote(spec.member)} > {dest}.tmp && rm -f {dest}.dl"
+                    if spec.member
+                    else f"mv {dest}.dl {dest}.tmp"
+                )
                 host.run(
-                    f"mkdir -p {CACHE}/{spec.sha256} && curl -fsSL {shlex.quote(spec.url)} -o {dest}.tmp && "
-                    f"echo '{spec.sha256}  {dest}.tmp' | sha256sum -c - >/dev/null && chmod +x {dest}.tmp && mv {dest}.tmp {dest}"
+                    f"mkdir -p {CACHE}/{spec.sha256} && {get} && {take} && chmod +x {dest}.tmp && mv {dest}.tmp {dest}"
                 )
             path, how = dest, "pinned"
             if journal:

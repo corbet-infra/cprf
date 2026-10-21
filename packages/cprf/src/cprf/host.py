@@ -40,7 +40,9 @@ class Host:
         r = self._h.run(cmd)
         res = Result(r.rc, r.stdout, r.stderr)
         if check and res.rc != 0:
-            raise RuntimeError(f"{self.name}: '{cmd}' failed rc={res.rc}: {res.err.strip()[:300]}")
+            raise RuntimeError(
+                f"{self.name}: '{cmd}' failed rc={res.rc}: {(res.err.strip() or res.out.strip())[-600:]}"
+            )
         return res
 
     def sh(self, cmd: str) -> str:
