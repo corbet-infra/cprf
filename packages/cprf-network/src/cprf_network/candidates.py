@@ -26,7 +26,6 @@ ROUTE_BALANCE = {
 MTU = {
     "geneve": 1450,
     "geneve-esp": 1400,  # Geneve 50 + ESP transport (8 + 8 IV + 16 ICV + padding) on 1500
-    "geneve-esp": 1400,
     "kernel-wg": 1420,
     "wireguard-go": 1420,
     **dict.fromkeys(IPSEC, 1420),
