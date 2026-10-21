@@ -16,12 +16,21 @@ from cprf_network.model import Candidate, Group, Infeasible, Node, Spec, Tunnel,
 IPSEC = ("ipsec", "ipsec-udp", "ipsec-pcrypt", "ipsec-udp-pcrypt")
 ROUTE_BALANCE = {
     "geneve": "ecmp",
+    "geneve-esp": "ecmp",
     "kernel-wg": "fanout",
     "wireguard-go": "fanout",
     **dict.fromkeys(IPSEC, "ecmp"),
 }
 # ESP in UDP costs 8 more bytes than ESP: 1420 stays inside 1500 for both
-MTU = {"geneve": 1450, "kernel-wg": 1420, "wireguard-go": 1420, **dict.fromkeys(IPSEC, 1420)}
+# Geneve over ESP transport: Geneve 50 + ESP (8 + 8 IV + 16 ICV + padding) on 1500
+MTU = {
+    "geneve": 1450,
+    "geneve-esp": 1400,  # Geneve 50 + ESP transport (8 + 8 IV + 16 ICV + padding) on 1500
+    "geneve-esp": 1400,
+    "kernel-wg": 1420,
+    "wireguard-go": 1420,
+    **dict.fromkeys(IPSEC, 1420),
+}
 
 
 def _tun_ip(idx: int, t: int, role: int) -> str:
@@ -157,6 +166,33 @@ def _add_geneve(a: Node, b: Node, g: Group, t: int, nic: str) -> str:
     return dev
 
 
+def _add_geneve_esp(a: Node, b: Node, g: Group, t: int, nic: str) -> str:
+    """Geneve as _add_geneve, its outer UDP between the node addresses protected by IPsec transport mode (policy on the Geneve port,
+    AES-GCM-256): the ESP packets are the node's own (what an xfrm interface fed by Cilium's BPF redirects cannot carry reliably)."""
+    dev = _add_geneve(a, b, g, t, nic)
+    port = 6081 + t - 1
+    reqid = 2000 + g.idx * 16 + t
+    kf, kr = secrets.token_hex(36), secrets.token_hex(36)
+    for n, src, dst, kout, kin in (
+        (a, a.addr[nic], b.addr[nic], kf, kr),
+        (b, b.addr[nic], a.addr[nic], kr, kf),
+    ):
+        n.module("esp4")
+        spi_out = 0x4E430000 + reqid * 2 + (0 if n.role == 1 else 1)
+        spi_in = 0x4E430000 + reqid * 2 + (1 if n.role == 1 else 0)
+        for s, d, spi, key in ((src, dst, spi_out, kout), (dst, src, spi_in, kin)):
+            n.step(
+                f"ip xfrm state add src {s} dst {d} proto esp spi {spi} reqid {reqid} mode transport aead 'rfc4106(gcm(aes))' 0x{key} 128",
+                f"ip xfrm state delete src {s} dst {d} proto esp spi {spi}",
+            )
+        for direction, ps, pd in (("out", src, dst), ("in", dst, src)):
+            n.step(
+                f"ip xfrm policy add src {ps} dst {pd} proto udp dport {port} dir {direction} tmpl src {ps} dst {pd} proto esp reqid {reqid} mode transport",
+                f"ip xfrm policy delete src {ps} dst {pd} proto udp dport {port} dir {direction}",
+            )
+    return dev
+
+
 ADDERS: dict[str, Callable[[Node, Node, Group, int, str], str]] = {
     "kernel-wg": lambda a, b, g, t, nic: _add_wg(a, b, g, t, nic, go=False),
     "wireguard-go": lambda a, b, g, t, nic: _add_wg(a, b, g, t, nic, go=True),
@@ -165,6 +201,7 @@ ADDERS: dict[str, Callable[[Node, Node, Group, int, str], str]] = {
     "ipsec-pcrypt": lambda a, b, g, t, nic: _add_ipsec(a, b, g, t, nic, pcrypt=True),
     "ipsec-udp-pcrypt": lambda a, b, g, t, nic: _add_ipsec(a, b, g, t, nic, udp=True, pcrypt=True),
     "geneve": _add_geneve,
+    "geneve-esp": _add_geneve_esp,
 }
 
 
