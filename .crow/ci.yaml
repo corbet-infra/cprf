@@ -1,4 +1,5 @@
 # Frugal: one step, only when code, tests or the lock change. No target hosts are touched (the tests use a fake backend).
+# The workers run steps as host commands (`image` names the interpreter), so tools come from Nix.
 when:
   - event: push
     branch: main
@@ -8,11 +9,15 @@ when:
 
 steps:
   - name: check
-    image: python:3.12-slim
+    image: bash
     commands:
-      - pip install --quiet uv
-      - uv sync --frozen
-      - uv run ruff check .
-      - uv run ruff format --check .
-      - uv run mypy
-      - uv run pytest -q
+      - |
+        set -eu
+        export UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy
+        nix shell nixpkgs#uv nixpkgs#python312 --command bash -ec '
+          uv sync --frozen
+          uv run ruff check .
+          uv run ruff format --check .
+          uv run mypy
+          uv run pytest -q
+        '
