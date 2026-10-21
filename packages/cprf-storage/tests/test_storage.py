@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 import hashlib
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -383,3 +384,37 @@ def test_run_fio_builds_the_command_from_the_job_file_and_refuses_a_target_witho
     assert r.extra["fio_direct"] is False and r.extra["job"] == "randread4k"
     with pytest.raises(Refused):
         run_fio(Target("n", "s3", c.host, c.journal), "/bin/fio", "seqread", FioParams())
+
+
+@pytest.mark.parametrize("kind", ["rustfs", "seaweedfs", "versitygw", "valkey"])
+def test_stack_journals_every_daemon_before_it_starts_and_keeps_secrets_out_of_commands(kind: str) -> None:
+    from cprf_storage.stacks import Member, deploy
+
+    hosts = [FakeHost({"ss -Hltn": (0, "LISTEN")}) for _ in range(3)]
+    members = [
+        Member(
+            f"n{i}",
+            h,
+            Journal(h, "20261021T000000-abc123", "/run/cprf"),
+            f"10.0.32.{i + 1}",
+            f"/var/tmp/cprf-x-{kind}",
+            lambda n: f"/bin/{n}",
+        )
+        for i, h in enumerate(hosts)
+    ]
+    st = deploy(
+        kind, {"kind": kind, "hosts": ["n0", "n1", "n2"], "limits": {"memory": "1G", "cpu": "100%"}}, members
+    )
+    secrets_made = [v for v in st.env.values()]
+    assert secrets_made
+    for h in hosts:
+        c = h.cmds
+        starts = [i for i, x in enumerate(c) if x.startswith("systemd-run")]
+        for i in starts:
+            unit = re.search(r"--unit=(\S+)", c[i]).group(1).strip("'")  # type: ignore[union-attr]
+            assert any(unit in x and "systemctl stop" in x for x in c[:i]), f"no undo before {unit}"
+            assert "MemoryMax=1G" in c[i] and "CPUQuota=100%" in c[i]
+        for x in c:
+            if x.startswith("printf '%s\n'") or x.startswith("systemd-run"):
+                assert not any(s in x for s in secrets_made), x
+    assert st.units and all(u.startswith("cprf-") for _, u in st.units.values())
