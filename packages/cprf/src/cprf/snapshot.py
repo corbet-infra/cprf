@@ -9,11 +9,11 @@ import re
 from cprf.host import Host
 
 COMMANDS: dict[str, str] = {
-    "link": "ip -j link show",
-    "addr": "ip -j addr show | jq -c 'map(del(.addr_info[].valid_life_time, .addr_info[].preferred_life_time))' 2>/dev/null || ip addr show",
-    "route4": "ip -j route show table all",
-    "route6": "ip -j -6 route show table all",
-    "rule": "ip -j rule show; ip -j -6 rule show",
+    "link": "ip -o link show",
+    "addr": "ip -o addr show | sed 's/valid_lft [^ ]* preferred_lft [^ ]*//'",
+    "route4": "ip route show table all",
+    "route6": "ip -6 route show table all",
+    "rule": "ip rule show; ip -6 rule show",
     "netns": "ip netns list | sort",
     "xfrm": "ip xfrm state; ip xfrm policy",
     "nft": "nft list ruleset 2>/dev/null",
@@ -26,10 +26,14 @@ _NORMALISE = [
     (re.compile(r"^:\S+ (\S+) \[\d+:\d+\]", re.M), r":chain \1"),
     (re.compile(r"\[\d+:\d+\]"), "[0:0]"),
     (re.compile(r"^#.*$", re.M), ""),
+    (re.compile(r" expires \d+sec"), ""),
+    (re.compile(r" (?:age|used|lastuse) \d+\S*"), ""),
 ]
 
 
-def take(host: Host, extra: dict[str, str] | None = None) -> dict[str, str]:
+def take(host: Host, extra: dict[str, str] | None = None, ignore: list[str] | None = None) -> dict[str, str]:
+    """ignore: regexes of lines that belong to someone else's state (e.g. an overlay network that keeps changing its routes)."""
+    skip = [re.compile(x) for x in ignore or []]
     snap: dict[str, str] = {}
     for key, cmd in {**COMMANDS, **(extra or {})}.items():
         out = host.run(cmd, check=False).out
@@ -37,6 +41,8 @@ def take(host: Host, extra: dict[str, str] | None = None) -> dict[str, str]:
             out = rx.sub(rep, out)
         if key == "mounts":  # the first "ip netns add" mounts /run/netns itself; that is not test state
             out = "\n".join(ln for ln in out.splitlines() if " /run/netns " not in ln)
+        if skip:
+            out = "\n".join(ln for ln in out.splitlines() if not any(r.search(ln) for r in skip))
         snap[key] = out.strip()
     return snap
 

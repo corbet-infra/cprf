@@ -122,3 +122,25 @@ def test_nix_tool_is_pinned_by_a_gc_root_with_undo(tmp_path: Path) -> None:
     build = next(c for c in cmds if "nix build" in c)
     assert "-o /run/cprf/r/gcroot-iperf3" in build and "--max-jobs 0" in build
     assert any("rm -f /run/cprf/r/gcroot-iperf3" in c for c in cmds)
+
+
+def test_snapshot_ignore_and_normalisation() -> None:
+    from cprf.snapshot import take
+
+    class Fake(Host):
+        def __init__(self) -> None:
+            self.name, self.spec, self.cfg = "f", "fake://", {}
+
+        def run(self, cmd: str, check: bool = True):  # type: ignore[no-untyped-def]
+            from cprf.host import Result
+
+            return Result(
+                0,
+                "default via 10.0.0.1 dev eth0 expires 100sec\n10.9.0.0/16 dev wt0 scope link\n"
+                if "route show" in cmd
+                else "",
+                "",
+            )
+
+    snap = take(Fake(), ignore=[r"dev wt0"])
+    assert "wt0" not in snap["route4"] and "expires" not in snap["route4"] and "eth0" in snap["route4"]

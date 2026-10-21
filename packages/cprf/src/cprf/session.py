@@ -83,7 +83,7 @@ class Cprf:
                 json.dumps(h.facts(), sort_keys=True).encode()
             ).hexdigest()[:16]
             self.journals[name] = Journal(h, self.run_id, entry.get("state_dir", self.state_dir))
-            self.before[name] = snapshot.take(h)
+            self.before[name] = snapshot.take(h, ignore=h.cfg.get("snapshot_ignore"))
         return self.hosts[name]
 
     def journal(self, name: str) -> Journal:
@@ -137,7 +137,10 @@ class Cprf:
                 if self.verify:
                     for name, h in self.hosts.items():
                         self.problems += [
-                            f"{name}: {p}" for p in snapshot.diff(self.before[name], snapshot.take(h))
+                            f"{name}: {p}"
+                            for p in snapshot.diff(
+                                self.before[name], snapshot.take(h, ignore=h.cfg.get("snapshot_ignore"))
+                            )
                         ]
                     self.sink.add(
                         Sample(
