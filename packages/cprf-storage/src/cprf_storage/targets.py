@@ -268,7 +268,9 @@ def build_cephfs(ctx: Ctx, name: str, spec: dict[str, Any]) -> Target:
         + (f",{spec['opts']}" if spec.get("opts") else "")
     )
     j.undo(f"umount {q(mp)}")
-    h.run(f"mount -t ceph {q(','.join(spec['mons']) + ':' + spec.get('subdir', '/'))} {q(mp)} -o {q(opts)}")
+    # through ceph's mount helper: it reads secretfile and hands the key to the kernel (no key on any command line); a plain
+    # `mount -t ceph` without the helper cannot take secretfile (NixOS has no mount.ceph on the PATH)
+    h.run(f"{q(ctx.tool('mount.ceph'))} {q(','.join(spec['mons']) + ':' + spec.get('subdir', '/'))} {q(mp)} -o {q(opts)}")
     work = f"{mp}/cprf-{ctx.run_id}"
     j.step(f"mkdir {q(work)}", f"rm -rf --one-file-system {q(work)}")
     return Target(name, "cephfs", h, j, path=work, info=mount_info(h, mp))

@@ -200,7 +200,7 @@ def test_geesefs_rbd_cephfs_journal_before_acting_and_keep_secrets_out() -> None
     c = ctx()
     t = BUILDERS["cephfs"](c, "f", {"mons": ["10.0.0.1:6789"], "secret_env": "CEPH_KEY"})
     assert not any("cephsecret" in x for x in journal_lines(c))
-    assert first_index(c, "umount") < first_index(c, "mount -t ceph") and t.path.endswith(
+    assert first_index(c, "umount") < first_index(c, "mount.ceph ") and t.path.endswith(
         "cprf-20261021T000000-abc123"
     )
 

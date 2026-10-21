@@ -92,6 +92,7 @@ def tool_specs(ref: str) -> dict[str, ToolSpec]:
         "weed": ToolSpec("weed", nix=f"{ref}#seaweedfs", version_cmd="version"),
         "valkey-server": ToolSpec("valkey-server", nix=f"{ref}#valkey"),
         "ceph": ToolSpec("ceph", nix=f"{ref}#ceph"),
+        "mount.ceph": ToolSpec("mount.ceph", nix=f"{ref}#ceph", version_cmd="-h", order=["system", "nix"]),
         # filesystems for block targets (NixOS nodes have none of these on the PATH)
         "mkfs.xfs": ToolSpec(
             "mkfs.xfs", nix=f"{ref}#xfsprogs.bin", version_cmd="-V", order=["system", "nix"]
