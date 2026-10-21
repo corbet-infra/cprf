@@ -7,6 +7,7 @@ on ens18, ens19 and both NICs are measured from a single, growing build."""
 
 from __future__ import annotations
 
+import ipaddress
 import secrets
 from collections.abc import Callable
 
@@ -190,3 +191,38 @@ def snat(a: Node, b: Node, spec: Spec, idx: int) -> Candidate:
                 )
         targets.append(f"10.243.{idx}.{20 + i}")
     return Candidate(spec, idx, targets, client_ns=ns, server_ns=ns)
+
+
+def ipv6_node64(a: Node, b: Node, spec: Spec, idx: int) -> Candidate:
+    """No tunnel, no NAT: a namespace per node with an ipvlan (l2) interface on the NIC and an address from the node's own
+    global /64. ipvlan shares the NIC's MAC, so the namespace answers neighbour discovery for its address itself (the
+    provider ignores proxy NDP). Traffic goes namespace to namespace over the provider's IPv6 routing."""
+    nic = nics_of(spec, a.nics)[0]
+    ns, dev = f"cp6n{idx}", f"cp6v{idx}"
+    addrs: dict[int, str] = {}
+    for n in (a, b):
+        cidr = n.host.sh(f"ip -6 -o addr show dev {n.d(nic)} scope global | awk '{{print $4}}' | head -1")
+        gw = n.host.sh(f"ip -6 route show default dev {n.d(nic)} | awk '{{print $3}}' | head -1")
+        if not cidr or not gw:
+            raise Infeasible(f"{n.host.name}: no global IPv6 address or default route on {nic}")
+        net = ipaddress.ip_interface(cidr).network
+        if net.prefixlen > 64:
+            raise Infeasible(f"{n.host.name}: {net} is smaller than a /64")
+        addr = str(net.network_address + 0xC0DE0000 + idx)
+        addrs[n.role] = addr
+        n.step(f"ip netns add {ns}", f"ip netns del {ns}")
+        n.step(
+            f"ip link add {dev} link {n.d(nic)} type ipvlan mode l2 && ip link set {dev} netns {ns}",
+            f"ip link del {dev} 2>/dev/null",
+        )
+        n.step(
+            f"ip -n {ns} link set lo up && ip -n {ns} link set {dev} up && "
+            f"ip -n {ns} -6 addr add {addr}/64 dev {dev} nodad && ip -n {ns} -6 route add default via {gw} dev {dev}"
+        )
+    return Candidate(spec, idx, [addrs[2]], client_ns=ns, server_ns=ns, family=6)
+
+
+NS_BUILDERS: dict[str, Callable[[Node, Node, Spec, int], Candidate]] = {
+    "snat": snat,
+    "ipv6-node64": ipv6_node64,
+}

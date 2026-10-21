@@ -11,7 +11,7 @@ import pytest
 from cprf.session import Cprf
 from cprf.tools import ToolSpec
 
-from cprf_network.candidates import ADDERS, open_group, plain, select, snat
+from cprf_network.candidates import ADDERS, NS_BUILDERS, open_group, plain, select
 from cprf_network.measure import Link
 from cprf_network.model import Candidate, Group, Infeasible, Node, Spec
 from cprf_network.workloads import start_servers
@@ -98,7 +98,7 @@ class _GroupRun:
     """One build on the link and the variants measured on it, in order."""
 
     key: str
-    kind: str  # plain | snat | tunnels
+    kind: str  # plain | ns (snat, ipv6-node64: one namespace build) | tunnels
     variants: list[Spec]
 
 
@@ -131,8 +131,8 @@ def _plan(config: pytest.Config) -> list[_GroupRun]:
         ordered = sorted(seen.values(), key=lambda v: (nic_order.get(v.nic, 99), v.tunnels))
         runs.append(_GroupRun(name, "tunnels", ordered))
     for s in specs:
-        if s.name == "snat":
-            runs.append(_GroupRun(f"snat:{s.nic}", "snat", [s]))
+        if s.name in NS_BUILDERS:
+            runs.append(_GroupRun(f"{s.name}:{s.nic}", "ns", [s]))
     if plain:
         runs.append(_GroupRun("plain#end", "plain", plain))
     return runs
@@ -171,7 +171,7 @@ class _Live:
     def __init__(self, link: Link, run: _GroupRun, idx: int) -> None:
         self.link, self.run, self.idx = link, run, idx
         self.group: Group | None = None
-        self.snat: Candidate | str | None = None
+        self.ns: Candidate | str | None = None
         self.current: tuple[str, Candidate | str] | None = None
 
     def get(self, v: Spec) -> Candidate | str:
@@ -181,12 +181,11 @@ class _Live:
         try:
             if self.run.kind == "plain":
                 cand: Candidate | str = plain(a, b, v, self.idx)
-            elif self.run.kind == "snat":
-                if self.snat is None:
-                    self.snat = snat(a, b, v, self.idx)
-                    if not isinstance(self.snat, str):
-                        start_servers(b, self.snat)
-                cand = self.snat
+            elif self.run.kind == "ns":
+                if self.ns is None:
+                    self.ns = NS_BUILDERS[v.name](a, b, v, self.idx)
+                    start_servers(b, self.ns)
+                cand = self.ns
             else:
                 assert self.group is not None
                 cand = select(a, b, self.group, v)
@@ -203,7 +202,8 @@ class _Live:
 @pytest.fixture(scope="session")
 def group(request: pytest.FixtureRequest, link: Link) -> Iterator[_Live]:
     """ONE build (a tunnel technology, or snat) exists at a time. Its steps are undone exactly, from the journal marks
-    taken before it, as soon as its last variant is measured; the next build starts on a clean link."""
+    taken before it, as soon as its last variant is measured; the next build starts on a clean link (plan order:
+    plain, the tunnel technologies, the namespace candidates snat and ipv6-node64, plain again)."""
     run: _GroupRun = request.param
     idx = [r.key for r in _plan(request.config)].index(run.key) + 1
     marks = (link.a.journal.mark(), link.b.journal.mark())

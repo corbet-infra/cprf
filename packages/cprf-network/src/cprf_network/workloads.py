@@ -22,10 +22,15 @@ def start_servers(b: Node, cand: Candidate) -> None:
     b.servers.add(key)
     p = cand.ns_prefix(2)
     ns = cand.server_ns or "host"
-    b.daemon(f"netserver-{ns}", f"{p}{b.tool('netserver')} -D -p 12865", "netserver")
+    six = cand.family == 6
+    b.daemon(f"netserver-{ns}", f"{p}{b.tool('netserver')} -D -p 12865{' -6' if six else ''}", "netserver")
     for port in IPERF_PORTS:
         b.daemon(f"iperf3-{ns}-{port}", f"{p}{b.tool('iperf3')} -s -p {port}", "iperf3")
-    b.daemon(f"sockperf-{ns}", f"{p}{b.tool('sockperf')} server -p {SOCKPERF_PORT}", "sockperf")
+    b.daemon(
+        f"sockperf-{ns}",
+        f"{p}{b.tool('sockperf')} server -p {SOCKPERF_PORT}{' -i ::' if six else ''}",
+        "sockperf",
+    )
 
 
 def iperf3_cmd(

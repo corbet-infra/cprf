@@ -269,3 +269,12 @@ def test_flent_parse_rrul_both_directions() -> None:
     }
     r = workloads.flent_parse(json.dumps(j), "both", 1.0)
     assert (r["up"], r["down"], r["mbit"]) == (10.0, 5.0, 15.0)
+
+
+def test_ipv6_node64_is_infeasible_without_a_global_address() -> None:
+    from cprf_network.candidates import ipv6_node64
+
+    a, b = nodes()
+    with pytest.raises(Infeasible):
+        ipv6_node64(a, b, Spec.parse("ipv6-node64::ens18"), 1)
+    assert not [c for c in a.host.cmds if "ip netns add" in c]  # type: ignore[attr-defined]
