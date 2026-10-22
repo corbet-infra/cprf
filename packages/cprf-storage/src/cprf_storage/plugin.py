@@ -17,6 +17,7 @@ from cprf.tools import ToolSpec
 
 from cprf_storage import ceph as _ceph  # noqa: F401  (registers the ceph stack)
 from cprf_storage import netem
+from cprf_storage.external import KIND, parse_external
 from cprf_storage.model import Ctx, Refused, Target
 from cprf_storage.stacks import Member, Stack, deploy, env_names
 from cprf_storage.targets import BUILDERS
@@ -30,7 +31,9 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "--sto-config",
         help="TOML file: [targets.NAME] kind = dir|block|s3|juicefs|geesefs|rbd|cephfs, host = <inventory name>, ...",
     )
-    g.addoption("--sto-targets", help="only these targets, comma separated (default: all)")
+    g.addoption("--sto-targets", help="only these targets (and external-s3 stacks), comma separated (default: all)")
+    g.addoption("--sto-ext-ops", default="put,get,mixed", help="warp operations of the external-s3 suite")
+    g.addoption("--sto-ext-duration", type=int, default=0, help="seconds per external cell (0: the profile's duration, at least 10)")
     g.addoption("--sto-jobs", default=DEFAULT_JOBS, help="fio jobs, comma separated")
     g.addoption("--sto-size", default="1G", help="fio file size (a raw device is written up to this size)")
     g.addoption("--sto-warp-ops", default="put,get", help="warp operations, comma separated")
@@ -61,6 +64,15 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
         metafunc.parametrize("target_label", list(_config(metafunc.config)))
     if "stack_label" in metafunc.fixturenames and "stack_label" not in marked:
         metafunc.parametrize("stack_label", list(_toml(metafunc.config).get("stacks", {})))
+    if "ext_label" in metafunc.fixturenames:
+        metafunc.parametrize("ext_label", list(_externals(metafunc.config)))
+    if "ext_cell" in metafunc.fixturenames:
+        cells = [
+            (label, c)
+            for label, spec in _externals(metafunc.config).items()
+            for c in parse_external(label, spec).cells
+        ]
+        metafunc.parametrize("ext_cell", cells, ids=[f"{lb}-{c.label}" for lb, c in cells])
 
 
 def _toml(config: pytest.Config) -> dict[str, Any]:
@@ -74,11 +86,22 @@ def _config(config: pytest.Config) -> dict[str, dict[str, Any]]:
     return {k: v for k, v in targets.items() if not only or k in only.split(",")}
 
 
+def _externals(config: pytest.Config) -> dict[str, dict[str, Any]]:
+    """The [stacks.NAME] rows of kind external-s3 (selected by --sto-targets when given)."""
+    only = config.getoption("sto_targets")
+    return {
+        k: v
+        for k, v in _toml(config).get("stacks", {}).items()
+        if v.get("kind") == KIND and (not only or k in only.split(","))
+    }
+
+
 def tool_specs(ref: str) -> dict[str, ToolSpec]:
     return {
         "fio": ToolSpec("fio", nix=f"{ref}#fio"),
         "warp": ToolSpec("warp", binary="minio-warp", nix=f"{ref}#minio-warp"),
         # 'mc' also names Midnight Commander on many systems: never take the system one by name.
+        "iperf3": ToolSpec("iperf3", nix=f"{ref}#iperf3"),
         "mc": ToolSpec("mc", nix=f"{ref}#minio-client", order=["pinned", "nix"]),
         "ior": ToolSpec("ior", nix=f"{ref}#ior", version_cmd="-h"),
         "mdtest": ToolSpec("mdtest", nix=f"{ref}#ior", version_cmd="-h"),
@@ -177,6 +200,9 @@ def storage_stacks(cprf: Cprf, storage_tools: Tools, pytestconfig: pytest.Config
     used = {t["stack"] for t in _config(pytestconfig).values() if "stack" in t}
     for name, spec in _toml(pytestconfig).get("stacks", {}).items():
         if pytestconfig.getoption("sto_targets") and name not in used:
+            continue
+        if spec.get("kind") == KIND:  # nothing of ours runs there: no daemons, no footprint
+            out[name] = "external S3: cprf deploys no daemons there, so there is no footprint to measure"
             continue
         members = []
         for host in spec["hosts"]:

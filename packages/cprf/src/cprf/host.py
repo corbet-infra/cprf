@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import shlex
+import subprocess
 import tempfile
 from dataclasses import dataclass
 from typing import Any
@@ -39,6 +40,24 @@ class Host:
     def run(self, cmd: str, check: bool = True) -> Result:
         r = self._h.run(cmd)
         res = Result(r.rc, r.stdout, r.stderr)
+        if check and res.rc != 0:
+            raise RuntimeError(
+                f"{self.name}: '{cmd}' failed rc={res.rc}: {(res.err.strip() or res.out.strip())[-600:]}"
+            )
+        return res
+
+    def run_stdin(self, cmd: str, data: str, check: bool = True) -> Result:
+        """Like run(), with `data` on the command's standard input: for secrets, which must not appear in any command line
+        (neither here nor on the target). Over ssh the same options as run() apply."""
+        be = self._h.backend
+        build = getattr(be, "_build_ssh_command", None)
+        if build is not None:
+            parts, args = build(cmd)
+            line = be.get_command(" ".join(parts), *args)
+        else:
+            line = f"sh -c {shlex.quote(cmd)}"
+        p = subprocess.run(line, shell=True, input=data.encode(), capture_output=True, check=False)
+        res = Result(p.returncode, p.stdout.decode(errors="replace"), p.stderr.decode(errors="replace"))
         if check and res.rc != 0:
             raise RuntimeError(
                 f"{self.name}: '{cmd}' failed rc={res.rc}: {(res.err.strip() or res.out.strip())[-600:]}"
