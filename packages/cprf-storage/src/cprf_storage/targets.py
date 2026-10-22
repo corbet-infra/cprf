@@ -11,6 +11,7 @@ from typing import Any
 from urllib.parse import quote, urlparse
 
 from cprf.host import Host
+from cprf.journal import CLIENT
 
 from cprf_storage.model import S3, Ctx, Refused, Target, bytes_of, put_secret, q
 
@@ -62,7 +63,9 @@ def _mkfs_mount(ctx: Ctx, name: str, dev: str, fs: str) -> str:
         raise Refused(f"unsupported filesystem {fs}")
     ctx.host.run(f"{q(ctx.tool('mkfs.' + fs))} {'-f ' if fs in ('xfs', 'btrfs') else ''}{q(dev)} >/dev/null")
     mp = ctx.mountpoint(name)
-    ctx.journal.step(f"mount {q(dev)} {q(mp)}", f"umount {q(mp)}")
+    ctx.journal.step(
+        f"mount {q(dev)} {q(mp)}", f"timeout -k 2 30 umount {q(mp)} || umount -l {q(mp)}", level=CLIENT
+    )
     return mp
 
 
@@ -159,7 +162,17 @@ def _s3_of(ctx: Ctx, spec: dict[str, Any]) -> S3:
 
 
 def _umount(mp: str) -> str:
-    return f"fusermount3 -uz {q(mp)} 2>/dev/null || fusermount -uz {q(mp)} 2>/dev/null || umount -l {q(mp)}"
+    """Unmount a FUSE mount without ever waiting for it. Every command is bounded; when the polite unmount fails or hangs the FUSE
+    connection is aborted (/sys/fs/fuse/connections/<n>/abort, n = the minor of the mount's device), which fails every pending request
+    with an error instead of leaving the caller in uninterruptible sleep, and the mount is then detached lazily (O18)."""
+    m = q(mp)
+    return (
+        f"n=$(findmnt -n -o MAJ:MIN,FSTYPE -M {m} 2>/dev/null | sed -n 's/^0:\\([0-9][0-9]*\\) fuse.*/\\1/p' | head -1); "
+        f"timeout -k 2 20 fusermount3 -u {m} 2>/dev/null || timeout -k 2 20 fusermount -u {m} 2>/dev/null || "
+        f'{{ [ -z "$n" ] || echo 1 > /sys/fs/fuse/connections/$n/abort; '
+        f"timeout -k 2 20 fusermount3 -uz {m} 2>/dev/null || timeout -k 2 20 fusermount -uz {m} 2>/dev/null || "
+        f"timeout -k 2 20 umount -l {m}; }}"
+    )
 
 
 def build_juicefs(ctx: Ctx, name: str, spec: dict[str, Any]) -> Target:
@@ -190,7 +203,7 @@ def build_juicefs(ctx: Ctx, name: str, spec: dict[str, Any]) -> Target:
     )
     cache = f"{ctx.mount_root}/{ctx.run_id}/{name}-cache"
     j.step(f"mkdir -p {q(cache)}", f"rm -rf --one-file-system {q(cache)}")
-    j.undo(_umount(mp))
+    j.undo(_umount(mp), level=CLIENT)
     opts = " ".join(spec.get("mount_opts", []))
     h.run(
         f'. {q(envf)} && {s3.env}{q(jfs)} mount -d --no-usage-report --cache-dir {q(cache)} {opts} "$META_URL" {q(mp)} >/dev/null 2>&1'
@@ -203,7 +216,7 @@ def build_geesefs(ctx: Ctx, name: str, spec: dict[str, Any]) -> Target:
     s3 = _s3_of(ctx, spec)
     gfs = ctx.tool("geesefs")
     mp = ctx.mountpoint(name)
-    j.undo(_umount(mp))
+    j.undo(_umount(mp), level=CLIENT)
     opts = " ".join(spec.get("mount_opts", []))
     h.run(
         f"{s3.env}{q(gfs)} --endpoint {q(s3.endpoint)} --region {q(s3.region)} {opts} {q(s3.bucket)} {q(mp)} >/dev/null 2>&1"
@@ -241,7 +254,10 @@ def build_rbd(ctx: Ctx, name: str, spec: dict[str, Any]) -> Target:
         raise Refused(f"image {img} already exists")
     j.undo(f"{q(rbd)} {conn} rm {q(img)}")
     h.run(f"{q(rbd)} {conn} create --size {bytes_of(spec['size']) >> 20} {q(img)}")  # MiB
-    j.undo(f"{q(rbd)} {conn} device unmap {q(img)}")
+    j.undo(
+        f"timeout -k 5 60 {q(rbd)} {conn} device unmap {q(img)} || timeout -k 5 60 {q(rbd)} {conn} device unmap -o force {q(img)}",
+        level=CLIENT,
+    )
     mopts = f" -o {q(spec['map_opts'])}" if spec.get("map_opts") else ""
     dev = h.sh(f"{q(rbd)} {conn} device map{mopts} {q(img)}")
     info: dict[str, Any] = {"image": img, "device": dev, "cluster_conf": spec.get("conf", "")}
@@ -267,14 +283,16 @@ def build_cephfs(ctx: Ctx, name: str, spec: dict[str, Any]) -> Target:
         + (f",mds_namespace={spec['fs']}" if "fs" in spec else "")
         + (f",{spec['opts']}" if spec.get("opts") else "")
     )
-    j.undo(f"umount {q(mp)}")
+    j.undo(f"timeout -k 2 30 umount {q(mp)} || timeout -k 2 30 umount -l {q(mp)}", level=CLIENT)
     # through ceph's mount helper: it reads secretfile and hands the key to the kernel (no key on any command line); a plain
     # `mount -t ceph` without the helper cannot take secretfile (NixOS has no mount.ceph on the PATH)
     h.run(
         f"{q(ctx.tool('mount.ceph'))} {q(','.join(spec['mons']) + ':' + spec.get('subdir', '/'))} {q(mp)} -o {q(opts)}"
     )
     work = f"{mp}/cprf-{ctx.run_id}"
-    j.step(f"mkdir {q(work)}", f"rm -rf --one-file-system {q(work)}")
+    j.step(
+        f"mkdir {q(work)}", f"timeout -k 5 60 rm -rf --one-file-system {q(work)}", level=CLIENT
+    )  # needs the mount: before it goes
     return Target(name, "cephfs", h, j, path=work, info=mount_info(h, mp))
 
 
@@ -286,11 +304,12 @@ def build_weedmount(ctx: Ctx, name: str, spec: dict[str, Any]) -> Target:
     h, j = ctx.host, ctx.journal
     mp = ctx.mountpoint(name)
     unit = f"cprf-{ctx.run_id}-{name}-mount"
-    j.undo(_umount(mp))
+    j.undo(_umount(mp), level=CLIENT)
     j.step(
         f"systemd-run --quiet --collect --unit={q(unit)} -- {q(ctx.tool('weed'))} mount -filer={q(spec['filer'])} "
         f"-filer.path=/cprf-{ctx.run_id}-{name} -dirAutoCreate -dir={q(mp)} {' '.join(spec.get('mount_opts', []))}",
         f"systemctl stop {q(unit)} 2>/dev/null; true",
+        level=CLIENT,
     )
     h.run(f"for i in $(seq 1 100); do findmnt -n {q(mp)} >/dev/null && exit 0; sleep 0.1; done; exit 1")
     return Target(name, "weedmount", h, j, path=mp, info={**mount_info(h, mp), "filer": spec["filer"]})

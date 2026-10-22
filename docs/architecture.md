@@ -5,7 +5,7 @@ Principle: the less code we write, the better. Everything below the line is adop
 | Own part | Why no existing framework covers it |
 |---|---|
 | `cprf.lock.SiteLock` | no pytest plugin offers a cross-session, cross-worker site lock; `mkdir` is atomic, the owner line is checked on release, held only while executing |
-| `cprf.journal.Journal` | pytest finalizers do not survive a killed controller. Every setup step appends its undo to a journal ON THE TARGET first, then runs. Normal teardown replays it in reverse; `cprf cleanup` replays leftovers after a crash; `--cprf-keep` skips teardown on purpose. "Teardown does not always run, but it must always be defined." |
+| `cprf.journal.Journal` | pytest finalizers do not survive a killed controller. Every setup step appends its undo to a journal ON THE TARGET first, then runs. Normal teardown replays it in reverse, in three rounds across ALL hosts (level 0: clients such as FUSE and kernel RBD/CephFS mounts; level 1: everything else; level 2: what a stack deployed, daemons last), so no client outlives its server; every undo command is bounded by `--cprf-undo-timeout` (default 180 s) and a FUSE unmount that does not complete aborts the FUSE connection; `cprf cleanup` replays leftovers after a crash; `--cprf-keep` skips teardown on purpose. "Teardown does not always run, but it must always be defined." |
 | `cprf.snapshot` | verify-clean: normalised before/after diff of links, addresses, routes, rules, namespaces, xfrm, nftables, iptables, mounts and tool processes |
 | `cprf.validity` | pre-run background sampling with discard and repeat; dynamic repetitions until the relative spread is under a threshold within `[n_min, n_max]` (as the Phoronix Test Suite does) |
 | `cprf.tools` | one resolver for a pinned static binary (sha256) / system package / Nix store path; version and checksum go into every sample |
@@ -31,7 +31,7 @@ Hosts, suites, thresholds and site firewall rules of a deployment live in that d
 
 ## Inventory keys (per host)
 
-`spec` (any testinfra backend spec), `backend_args` (passed to testinfra, e.g. ssh options), `nic_map` (logical NIC name -> device on this host), `addr` (logical NIC name -> address to use as tunnel endpoint instead of the discovered one), `tool_paths` (tool name -> path, when the inventory delivers a tool itself), `snapshot_ignore` (regexes of lines the verify-clean diff skips, e.g. an overlay network that keeps changing its routes), `state_dir` (journal directory on that host, default `/run/cprf`), `behind_nat` (WireGuard: never an endpoint, persistent keepalive), `labels` (copied into every sample), `fw_open` (list of `[do, undo]` shell templates with `{peer}`, journaled).
+`spec` (any testinfra backend spec), `backend_args` (passed to testinfra, e.g. ssh options), `nic_map` (logical NIC name -> device on this host), `addr` (logical NIC name -> address to use as tunnel endpoint instead of the discovered one), `tool_paths` (tool name -> path, when the inventory delivers a tool itself), `snapshot_ignore` (regexes of lines the verify-clean diff skips, e.g. an overlay network that keeps changing its routes), `state_dir` (journal directory on that host, default `/run/cprf`); ssh targets always get `ServerAliveInterval=15` / `ServerAliveCountMax=4` unless `backend_args.ssh_extra_args` sets them itself, `behind_nat` (WireGuard: never an endpoint, persistent keepalive), `labels` (copied into every sample), `fw_open` (list of `[do, undo]` shell templates with `{peer}`, journaled).
 
 ## Storage (cprf-storage)
 

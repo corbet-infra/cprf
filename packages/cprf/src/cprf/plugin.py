@@ -7,6 +7,7 @@ from collections.abc import Iterator
 
 import pytest
 
+from cprf.journal import UNDO_TIMEOUT_S
 from cprf.lock import DEFAULT_LOCK_DIR
 from cprf.session import Cprf
 from cprf.validity import PROFILES
@@ -36,6 +37,12 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     g.addoption("--cprf-owner", help="owner prefix written to the lock")
     g.addoption("--cprf-state-dir", default="/run/cprf", help="journal directory on the targets")
     g.addoption(
+        "--cprf-undo-timeout",
+        type=int,
+        default=UNDO_TIMEOUT_S,
+        help="seconds one teardown command may take on a target (then TERM, 5 s later KILL)",
+    )
+    g.addoption(
         "--cprf-bg-seconds", type=int, help="length of the pre-run background window (default: the profile's)"
     )
     g.addoption(
@@ -48,6 +55,27 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "cprf_cell: marks a benchmark cell")
+    config.addinivalue_line(
+        "markers",
+        "cprf_last: runs after every other test of the session, whatever order pytest-randomly or another plugin chose "
+        "(a measurement of what the load left behind: the footprint)",
+    )
+
+
+def last_to_end(items: list[pytest.Item]) -> None:
+    """Move the tests marked cprf_last behind all others; both groups keep their relative order. In place."""
+    last = [i for i in items if i.get_closest_marker("cprf_last") is not None]
+    if last:
+        rest = [i for i in items if i.get_closest_marker("cprf_last") is None]
+        items[:] = rest + last
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> Iterator[None]:
+    """A wrapper: it runs after every plain implementation of the hook, so no later shuffle (pytest-randomly) can move a cprf_last test."""
+    result = yield
+    last_to_end(items)
+    return result
 
 
 def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:

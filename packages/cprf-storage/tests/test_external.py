@@ -16,6 +16,7 @@ from cprf_storage.external import (
     prepare,
     run_warp_client,
     verify_clean,
+    verify_clean_all,
 )
 from cprf_storage.model import Refused
 from cprf_storage.workloads.common import Result as WResult
@@ -53,8 +54,8 @@ class Fake(Host):
         return Result(0, "", "")
 
 
-def client(answers: dict[str, tuple[int, str]] | None = None):
-    h = Fake(answers=answers)
+def client(answers: dict[str, tuple[int, str]] | None = None, name: str = "fra-01"):  # type: ignore[no-untyped-def]
+    h = Fake(name, answers=answers)
     ext = parse_external("seedbox", SPEC)
     c = prepare(ext, h, Journal(h, RUN, "/run/cprf"), RUN, lambda n: f"/bin/{n}", AK, SK)
     return ext, h, c
@@ -216,3 +217,34 @@ def test_verify_clean_removes_the_bucket_then_lists() -> None:
     assert verify_clean(ext, c, RUN) == [c.bucket]
     ext, h, c = client({"ls cprf": (1, "")})
     assert "cannot confirm clean" in verify_clean(ext, c, RUN)[0]
+
+
+def test_verify_clean_all_removes_every_clients_bucket_before_the_one_listing() -> None:
+    """O23: a listing after each client's own removal saw the buckets of the clients not yet done and reported them."""
+    ext, h1, c1 = client({"ls cprf": (0, "")}, "fra-01")
+    _, h2, c2 = client({"ls cprf": (0, "")}, "fra-02")
+    _, h3, c3 = client({"ls cprf": (0, "")}, "fra-03")
+    events: list[str] = []
+    for h in (h1, h2, h3):
+        orig = h.run
+
+        def run(cmd: str, check: bool = True, _o=orig, _n=h.name):  # type: ignore[no-untyped-def]
+            if "rb --force" in cmd and "--insecure" in cmd:
+                events.append(f"rb {_n}")
+            if cmd.endswith("--insecure ls cprf"):
+                events.append(f"ls {_n}")
+            return _o(cmd, check)
+
+        h.run = run
+    assert verify_clean_all(ext, [c1, c2, c3], RUN) == []
+    assert events == ["rb fra-01", "rb fra-02", "rb fra-03", "ls fra-01"]
+
+
+def test_verify_clean_all_reports_a_bucket_that_is_really_left_and_a_failed_listing() -> None:
+    ext, h1, c1 = client({"ls cprf": (0, "")}, "fra-01")
+    _, h2, c2 = client({}, "fra-02")
+    h1.answers = {"ls cprf": (0, f"[x]     0B {c2.bucket}/\n[x] 0B other/\n")}
+    assert verify_clean_all(ext, [c1, c2], RUN) == [c2.bucket]
+    h1.answers = {"ls cprf": (1, "")}
+    assert "cannot confirm clean" in verify_clean_all(ext, [c1, c2], RUN)[0]
+    assert verify_clean_all(ext, [], RUN) == []

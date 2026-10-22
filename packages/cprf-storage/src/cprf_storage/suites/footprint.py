@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 """What each stack costs: per host, the memory peak and current memory of its units (systemd's accounting of the cgroup) and the CPU
-seconds they used so far. Run it after the workload suites in the same session (pytest runs the modules in the order given), so the
-peak covers the load."""
+seconds they used so far. It is marked cprf_last: cprf orders it behind every other test of the session
+(the order of the modules on the command line and pytest-randomly's shuffle do not matter), so the peak covers the load."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from cprf_storage.model import q
 from cprf_storage.stacks import Stack
 
 
+@pytest.mark.cprf_last  # after every load cell of the session, whatever order pytest-randomly chose (O19)
 def test_footprint(
     cprf: Cprf, request: pytest.FixtureRequest, storage_stacks: dict[str, Stack | str], stack_label: str
 ) -> None:

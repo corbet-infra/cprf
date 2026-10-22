@@ -19,7 +19,7 @@ import os
 import re
 import statistics
 import subprocess
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote, urlparse
@@ -298,10 +298,21 @@ def leftovers(listing: str, prefix: str) -> list[str]:
     return out
 
 
-def verify_clean(ext: External, c: Client, run_id: str) -> list[str]:
-    """Remove this client's bucket (warp already removed its objects) and check by a listing through mc that nothing of the run is left."""
-    c.host.run(mc_cmd(ext, c, f"rb --force cprf/{q(c.bucket)} >/dev/null 2>&1; true"), check=False)
-    listing = c.host.run(mc_cmd(ext, c, "ls cprf"), check=False)
+def verify_clean_all(ext: External, clients: Sequence[Client], run_id: str) -> list[str]:
+    """Remove EVERY client's bucket first (warp already removed its objects), then check by ONE listing, from the first client, that
+    nothing of the run is left. A listing after each client's own removal sees the buckets of the clients not yet done and reports
+    them as leftovers (run d2da9f, O23)."""
+    if not clients:
+        return []
+    for c in clients:
+        c.host.run(mc_cmd(ext, c, f"rb --force cprf/{q(c.bucket)} >/dev/null 2>&1; true"), check=False)
+    first = clients[0]
+    listing = first.host.run(mc_cmd(ext, first, "ls cprf"), check=False)
     if listing.rc != 0:
-        return [f"listing failed on {c.host.name} (rc={listing.rc}): cannot confirm clean"]
+        return [f"listing failed on {first.host.name} (rc={listing.rc}): cannot confirm clean"]
     return leftovers(listing.out, f"{ext.bucket_prefix}-{run_id}".lower())
+
+
+def verify_clean(ext: External, c: Client, run_id: str) -> list[str]:
+    """verify_clean_all for one client."""
+    return verify_clean_all(ext, [c], run_id)

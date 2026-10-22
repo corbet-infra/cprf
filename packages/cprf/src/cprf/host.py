@@ -12,6 +12,21 @@ from typing import Any
 
 import testinfra
 
+# A 5G path that drops leaves a half-open TCP connection: without keepalives ssh waits for it for 10-70 minutes (runs of 2026-10-21/22).
+# Dead peer found after 15 s * 4 = 60 s. Applied to every ssh target, also when the inventory brings its own ssh_extra_args.
+SSH_KEEPALIVE = "-o ServerAliveInterval=15 -o ServerAliveCountMax=4"
+
+
+def ssh_extra_args(user_args: str | None) -> str:
+    """The inventory's ssh_extra_args plus the keepalive defaults. ssh takes the FIRST value of an option it meets, so options the
+    inventory sets itself (also ServerAlive*) come first and win; the defaults only fill what it leaves out."""
+    given = (user_args or "").strip()
+    low = given.lower()
+    default = " ".join(
+        f"-o {o}" for o in SSH_KEEPALIVE.replace("-o ", "").split() if o.split("=")[0].lower() not in low
+    )
+    return f"{given} {default}".strip()
+
 
 @dataclass
 class Result:
@@ -29,6 +44,8 @@ class Host:
         self.name = name
         self.spec = spec
         self.cfg: dict[str, Any] = {}
+        if spec.startswith(("ssh://", "safe-ssh://")):
+            kwargs["ssh_extra_args"] = ssh_extra_args(kwargs.get("ssh_extra_args"))
         if spec.startswith("ssh://") and "controlpath" not in kwargs:
             # testinfra asks for ControlMaster but sets no ControlPath, so ssh opens a new connection for every command
             # (about 0.4 s each over a slow uplink); one master per target removes that

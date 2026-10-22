@@ -19,7 +19,7 @@ import pytest
 import cprf
 from cprf import snapshot
 from cprf.host import Host
-from cprf.journal import Journal
+from cprf.journal import Journal, replay_all
 from cprf.lock import SiteLock
 from cprf.results import Sample, Sink
 from cprf.tools import Resolved, ToolSpec, resolve
@@ -52,6 +52,7 @@ class Cprf:
         self.keep: bool = o("cprf_keep")
         self.verify: bool = not o("cprf_no_verify")
         self.state_dir: str = o("cprf_state_dir")
+        self.undo_timeout: int = o("cprf_undo_timeout")
         self.sink = Sink(Path(o("cprf_results")) if o("cprf_results") else None)
         self.rootpath = Path(config.rootpath)
         self.inventory: dict[str, Any] = {}
@@ -111,7 +112,9 @@ class Cprf:
             self.facts_hash[name] = hashlib.sha256(
                 json.dumps(h.facts(), sort_keys=True).encode()
             ).hexdigest()[:16]
-            self.journals[name] = Journal(h, self.run_id, entry.get("state_dir", self.state_dir))
+            self.journals[name] = Journal(
+                h, self.run_id, entry.get("state_dir", self.state_dir), self.undo_timeout
+            )
             self.before[name] = snapshot.take(h, ignore=h.cfg.get("snapshot_ignore"))
         return self.hosts[name]
 
@@ -168,8 +171,8 @@ class Cprf:
             if self.hosts:
                 self.sink.add(self.manifest())
             if not self.keep:
-                for j in self.journals.values():
-                    j.replay()
+                # clients on all hosts first, then the rest, then the stack daemons (O18)
+                replay_all(self.journals.values())
                 if self.verify:
                     for name, h in self.hosts.items():
                         self.problems += [

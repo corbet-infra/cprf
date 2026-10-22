@@ -418,3 +418,124 @@ def test_stack_journals_every_daemon_before_it_starts_and_keeps_secrets_out_of_c
             if x.startswith("printf '%s\n'") or x.startswith("systemd-run"):
                 assert not any(s in x for s in secrets_made), x
     assert st.units and all(u.startswith("cprf-") for _, u in st.units.values())
+
+
+# --- O18: client undos are level 0, stack undos level 2, every unmount bounded -----------------------------------------------
+
+CLIENT_MARK, STACK_MARK = ": cprf-level=0; ", ": cprf-level=2; "
+
+
+def _level_of(line: str) -> int:
+    return 0 if CLIENT_MARK in line else 2 if STACK_MARK in line else 1
+
+
+def _undo_lines(c: Ctx, needle: str) -> list[str]:
+    return [x for x in journal_lines(c) if needle in x]
+
+
+def test_every_mount_and_map_undo_is_a_client_undo() -> None:
+    built = _s3_target(ctx())
+    c = ctx({}, built)
+    BUILDERS["geesefs"](c, "g", {"s3": "s3"})
+    assert [_level_of(x) for x in _undo_lines(c, "fusermount3")] == [0]
+    c = ctx({"status": (1, "")}, built)
+    BUILDERS["juicefs"](c, "j", {"s3": "s3", "meta_url": "sqlite3:///var/tmp/{run_id}.db"})
+    assert [_level_of(x) for x in _undo_lines(c, "fusermount3")] == [0]
+    assert (
+        _level_of(_undo_lines(c, "destroy --yes")[0]) == 1
+    )  # needs the server alive: after the clients, before the stack
+    c = ctx({"info": (1, ""), " map ": (0, "/dev/rbd0\n")})
+    BUILDERS["rbd"](c, "r", {"pool": "bench", "size": "1G", "mkfs": "xfs", "conf": "/etc/ceph/c.conf"})
+    assert [_level_of(x) for x in _undo_lines(c, "device unmap")] == [0]
+    assert [_level_of(x) for x in _undo_lines(c, "umount")] == [0]
+    assert _level_of(_undo_lines(c, " rm ")[0]) == 1
+    c = ctx()
+    BUILDERS["cephfs"](c, "f", {"mons": ["10.0.0.1:6789"], "secret_env": "CEPH_KEY"})
+    assert [_level_of(x) for x in _undo_lines(c, "umount")] == [0]
+    assert [_level_of(x) for x in _undo_lines(c, "rm -rf --one-file-system")] == [
+        0
+    ]  # it needs the mount, so it goes before it
+    c = ctx({"findmnt": (0, "")})
+    BUILDERS["weedmount"](c, "w", {"filer": "10.0.0.1:8888"})
+    assert [_level_of(x) for x in _undo_lines(c, "fusermount3")] == [0]
+    assert [_level_of(x) for x in _undo_lines(c, "systemctl stop")] == [0]
+
+
+@pytest.mark.parametrize("kind", ["rustfs", "seaweedfs", "versitygw", "valkey"])
+def test_everything_a_stack_registers_is_a_stack_undo(kind: str) -> None:
+    from cprf_storage.stacks import Member, deploy
+
+    hosts = [FakeHost({"ss -Hltn": (0, "LISTEN")}) for _ in range(2)]
+    js = [Journal(h, "20261021T000000-abc123", "/run/cprf") for h in hosts]
+    members = [
+        Member(f"n{i}", h, js[i], f"10.0.32.{i + 1}", f"/var/tmp/cprf-x-{kind}", lambda n: f"/bin/{n}")
+        for i, h in enumerate(hosts)
+    ]
+    deploy(kind, {"kind": kind, "hosts": ["n0", "n1"]}, members)
+    lines = [x for h in hosts for x in h.cmds if x.startswith("printf '%s")]
+    assert lines and all(_level_of(x) == 2 for x in lines)
+    # afterwards a target on the same journal is a default one again
+    js[0].undo("echo later")
+    assert _level_of(hosts[0].cmds[-1]) == 1
+
+
+def test_umount_is_bounded_and_aborts_the_fuse_connection_when_the_polite_way_fails(tmp_path: Path) -> None:
+    from cprf_storage.targets import _umount
+
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    log = tmp_path / "log"
+
+    def tool(name: str, body: str) -> None:
+        f = bin_ / name
+        f.write_text(f"#!/bin/sh\n{body}\n")
+        f.chmod(0o755)
+
+    tool("findmnt", 'echo "0:112 fuse.geesefs"')
+    for t in ("fusermount3", "fusermount"):
+        tool(t, f'echo "{t} $*" >> {log}; case "$*" in *-uz*) exit 0;; *) exit 1;; esac')
+    tool("umount", f'echo "umount $*" >> {log}; exit 1')
+    env = {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}"}
+    r = subprocess.run(["sh", "-c", _umount("/mnt/x")], env=env, capture_output=True, text=True, timeout=30)
+    calls = log.read_text().splitlines()
+    assert (
+        calls[0].startswith("fusermount3 -u /mnt/x") and "-uz" not in calls[0]
+    )  # the polite unmount comes first
+    assert any("-uz" in x for x in calls)  # then the lazy detach
+    assert (
+        "/sys/fs/fuse/connections/112/abort" in r.stderr
+    )  # the abort was attempted for this exact connection
+    assert "timeout -k" in _umount("/mnt/x")
+
+
+def test_umount_of_something_that_is_not_mounted_never_aborts_and_never_hangs() -> None:
+    from cprf_storage.targets import _umount
+
+    r = subprocess.run(
+        ["sh", "-c", _umount("/nonexistent/cprf-x")], capture_output=True, text=True, timeout=60
+    )
+    assert "abort" not in r.stderr
+
+
+def test_umount_does_not_abort_a_non_fuse_mount(tmp_path: Path) -> None:
+    from cprf_storage.targets import _umount
+
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    f = bin_ / "findmnt"
+    f.write_text('#!/bin/sh\necho "0:55 ceph"\n')
+    f.chmod(0o755)
+    env = {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}"}
+    r = subprocess.run(
+        ["sh", "-c", _umount("/nonexistent/cprf-x")], env=env, capture_output=True, text=True, timeout=60
+    )
+    assert "abort" not in r.stderr
+
+
+# --- O19 -----------------------------------------------------------------------------------------------------------------------
+
+
+def test_the_footprint_cell_is_marked_to_run_last() -> None:
+    from cprf_storage.suites.footprint import test_footprint
+
+    assert any(m.name == "cprf_last" for m in test_footprint.pytestmark)  # type: ignore[attr-defined]

@@ -13,11 +13,12 @@ from __future__ import annotations
 import json
 import secrets
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from typing import Any
 
 from cprf.host import Host
-from cprf.journal import Journal
+from cprf.journal import STACK, Journal
 
 from cprf_storage.model import Refused, q
 
@@ -325,9 +326,13 @@ def deploy(name: str, spec: dict[str, Any], members: list[Member]) -> Stack:
     if kind not in DEPLOYERS:
         raise Refused(f"unknown stack kind {kind!r} ({', '.join(DEPLOYERS)})")
     st = Stack(name, kind, members)
-    for m in members:
-        m.journal.step(f"mkdir -p -m 0700 {q(m.root)}", f"rm -rf --one-file-system {q(m.root)}")
-    firewall(members)
-    DEPLOYERS[kind](st, spec)
+    # everything the stack registers is torn down in the last round, after every client on every host is gone (O18)
+    with ExitStack() as es:
+        for j in {id(m.journal): m.journal for m in members}.values():
+            es.enter_context(j.at_level(STACK))
+        for m in members:
+            m.journal.step(f"mkdir -p -m 0700 {q(m.root)}", f"rm -rf --one-file-system {q(m.root)}")
+        firewall(members)
+        DEPLOYERS[kind](st, spec)
     st.info |= {"kind": kind, "limits": spec.get("limits", {}), "members": [m.name for m in members]}
     return st

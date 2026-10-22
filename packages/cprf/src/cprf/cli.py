@@ -9,7 +9,7 @@ import tomllib
 from pathlib import Path
 
 from cprf.host import Host
-from cprf.journal import STATE_DIR, cleanup_all
+from cprf.journal import STATE_DIR, cleanup_many
 from cprf.lock import DEFAULT_LOCK_DIR, LockHeld, SiteLock
 from cprf.report import render
 
@@ -31,9 +31,12 @@ def main(argv: list[str] | None = None) -> int:
     a = p.parse_args(argv)
     if a.cmd == "cleanup":
         hosts = tomllib.loads(Path(a.inventory).read_text()).get("hosts", {})
-        for name, e in hosts.items():
-            h = Host(name, e["spec"], **e.get("backend_args", {}))
-            print(f"{name}: replayed {cleanup_all(h, e.get('state_dir', a.state_dir))} leftover journal(s)")
+        items = [
+            (Host(name, e["spec"], **e.get("backend_args", {})), e.get("state_dir", a.state_dir))
+            for name, e in hosts.items()
+        ]
+        # clients on all hosts first, then the rest, then the stack daemons
+        print(f"replayed {cleanup_many(items)} leftover journal(s) on {len(items)} host(s)")
         return 0
     if a.cmd == "lock":
         lock = SiteLock(Path(a.lock_dir), a.name, a.owner)

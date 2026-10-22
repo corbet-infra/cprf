@@ -25,7 +25,7 @@ from cprf_storage.external import (
     run_iperf_client,
     run_warp_client,
     sops_value,
-    verify_clean,
+    verify_clean_all,
 )
 from cprf_storage.model import Refused, Target
 from cprf_storage.plugin import Tools, _externals
@@ -59,11 +59,11 @@ def externals(
             out[label] = str(e)
     yield out
     problems: list[str] = []
-    for got in out.values():
+    for label, got in out.items():
         if not isinstance(got, str):
             ext, clients = got
-            for c in clients.values():
-                problems += [f"{c.host.name}: {x}" for x in verify_clean(ext, c, cprf.run_id)]
+            # all buckets of all clients go first, then one listing (O23)
+            problems += [f"{label}: {x}" for x in verify_clean_all(ext, list(clients.values()), cprf.run_id)]
     assert not problems, f"external S3 not clean after the run: {problems}"
 
 

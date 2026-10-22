@@ -31,9 +31,16 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "--sto-config",
         help="TOML file: [targets.NAME] kind = dir|block|s3|juicefs|geesefs|rbd|cephfs, host = <inventory name>, ...",
     )
-    g.addoption("--sto-targets", help="only these targets (and external-s3 stacks), comma separated (default: all)")
+    g.addoption(
+        "--sto-targets", help="only these targets (and external-s3 stacks), comma separated (default: all)"
+    )
     g.addoption("--sto-ext-ops", default="put,get,mixed", help="warp operations of the external-s3 suite")
-    g.addoption("--sto-ext-duration", type=int, default=0, help="seconds per external cell (0: the profile's duration, at least 10)")
+    g.addoption(
+        "--sto-ext-duration",
+        type=int,
+        default=0,
+        help="seconds per external cell (0: the profile's duration, at least 10)",
+    )
     g.addoption("--sto-jobs", default=DEFAULT_JOBS, help="fio jobs, comma separated")
     g.addoption("--sto-size", default="1G", help="fio file size (a raw device is written up to this size)")
     g.addoption("--sto-warp-ops", default="put,get", help="warp operations, comma separated")
@@ -208,9 +215,13 @@ def storage_stacks(cprf: Cprf, storage_tools: Tools, pytestconfig: pytest.Config
         for host in spec["hosts"]:
             h = cprf.host(host)
             # a stack with `nic` listens on that NIC's address (inventory `addr`), the others on the backbone address
-            addr = h.cfg.get("addr", {}).get(spec["nic"], "") if spec.get("nic") else h.cfg.get("backbone", "")
+            addr = (
+                h.cfg.get("addr", {}).get(spec["nic"], "") if spec.get("nic") else h.cfg.get("backbone", "")
+            )
             if not addr:
-                out[name] = f"{host} has no {'`addr.' + spec['nic'] + '`' if spec.get('nic') else '`backbone`'} address in the inventory"
+                out[name] = (
+                    f"{host} has no {'`addr.' + spec['nic'] + '`' if spec.get('nic') else '`backbone`'} address in the inventory"
+                )
                 break
             root = f"{spec.get('data_root', h.cfg.get('data_root', '/var/tmp'))}/cprf-{cprf.run_id}-{name}"
             members.append(Member(host, h, cprf.journal(host), addr, root, partial(storage_tools.path, host)))
