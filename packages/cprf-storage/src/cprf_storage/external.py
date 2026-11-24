@@ -7,7 +7,7 @@ Config:  [stacks.seedbox]
          kind = "external-s3"
          endpoint = "https://185.148.0.193:4780"
          insecure = true                       # self-signed certificate, no verification (or: ca_file = "/path/ca.pem" to pin it)
-         credentials = { sops = "~/agents/knowledge/secrets/x.yml", access = "vgw_access_key", secret = "vgw_secret_key" }
+         credentials = { sops = "~/.config/cprf/secrets.yml", access = "vgw_access_key", secret = "vgw_secret_key" }
          clients = ["fra-01", "fra-02", "fra-03"]    # inventory hosts; the first one runs the single-client cells
          cells = [{ obj_size = "4MiB", concurrent = 16 }, { obj_size = "64KiB", concurrent = 32 }]   # the defaults
          iperf3 = "host:port"                  # optional; the operator starts the server"""
