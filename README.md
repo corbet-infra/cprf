@@ -86,6 +86,16 @@ controller environment (the variable names are configurable).
 
 | Command | Argument / option | Default | Meaning |
 |---|---|---|---|
+| `cprf run network` | `A B` | required | inventory names of the client and the server node |
+| `cprf run storage` | `SUITE` | required | module below `cprf_storage.suites`, for example `objects`, `files` or `integrity` |
+| `cprf run storage` | `--config FILE` | required | storage target file |
+| `cprf run` | `--inventory FILE` | required | inventory TOML |
+| `cprf run` | `--profile NAME` | required | `quick`, `decide` or `fast` |
+| `cprf run` | `--lock NAME` | required | site lock name |
+| `cprf run` | `--results FILE` | required | JSON Lines file for the samples |
+| `cprf run` | `--owner OWNER` | `CPRF_OWNER` | owner prefix written to the lock (without either, the plugin's own fallback `cprf`) |
+| `cprf run` | `--lock-dir DIR` | the plugin's default | directory of the site locks |
+| `cprf run` | `--nixpkgs REF` | the suite's default | flake reference the tool provider builds from; pin a revision for reproducible tool versions |
 | `cprf cleanup` | `--inventory FILE` | required | inventory TOML; every leftover journal on every listed host is replayed |
 | `cprf cleanup` | `--state-dir DIR` | `/run/cprf` | journal directory to scan on the targets (a host entry's `state_dir` wins) |
 | `cprf lock` | `ACTION` | required | `take`, `release` or `status` |
@@ -94,6 +104,21 @@ controller environment (the variable names are configurable).
 | `cprf lock` | `--lock-dir DIR` | `CPRF_LOCK_DIR` or `~/.local/state/cprf/locks` | directory of the site locks |
 | `cprf report` | `RESULTS` | required | results JSONL file |
 | `cprf report` | `--format FORMAT` | `markdown` | `markdown` or `csv` |
+
+`cprf run` is the pytest command line of a suite, built the same way every time: it runs
+`python -m pytest --pyargs cprf_network.suites.throughput` (or `cprf_storage.suites.<SUITE>`)
+with the matching `--cprf-*` and `--net-*` or `--sto-*` options, and keeps the console log
+(`<results>.<UTC timestamp>.log`) and the JUnit XML (`<results>.<UTC timestamp>.junit.xml`) next to
+the results file. Everything after a lone `--` is passed to pytest unchanged, and the exit code is
+pytest's. The results directory is created when missing. The suite packages (`cprf-network`,
+`cprf-storage`) must be installed in the same environment.
+
+```sh
+uv run cprf run network a b --inventory inv.toml --profile quick --lock example-site \
+    --results out/net.jsonl -- --net-tests=lat
+uv run cprf run storage files --config storage.toml --inventory inv.toml --profile quick \
+    --lock example-site --results out/files.jsonl -- --sto-jobs seqread
+```
 
 `cprf lock take` prints the owner line and exits 1 when the lock is held. `release` only
 removes a lock whose owner line belongs to `--owner`. `status` prints `held: <line>` or
@@ -181,6 +206,7 @@ cell: `cell`, `metric`, `unit`, `mean`, `min`, `max`, `n`, `discarded`.
 | Variable | Meaning |
 |---|---|
 | `CPRF_LOCK_DIR` | default directory of the site locks |
+| `CPRF_OWNER` | default `--owner` of `cprf run` |
 | `CPRF_S3_ACCESS_KEY` | default access key for an `s3` target |
 | `CPRF_S3_SECRET_KEY` | default secret key for an `s3` target |
 | `CPRF_<STACK>_ACCESS_KEY` | access key a stack generates for its targets |
@@ -200,6 +226,7 @@ cell: `cell`, `metric`, `unit`, `mean`, `min`, `max`, `n`, `discarded`.
 | `cprf.lock` | `SiteLock`, `LockHeld`, `DEFAULT_LOCK_DIR` |
 | `cprf.results` | `Sample`, `Sink`, `read` |
 | `cprf.report` | `aggregate`, `render` |
+| `cprf.runner` | `RunSpec`, `run`, `pytest_args`, `session_stem`, `stream` |
 | `cprf.validity` | `Profile`, `PROFILES`, `converged`, `rel_spread`, `background_ok`, `measure_valid` |
 | `cprf.tools` | `ToolSpec`, `Resolved`, `resolve` |
 | `cprf.snapshot` | `take`, `diff` |
