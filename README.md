@@ -1,5 +1,9 @@
 # cprf
 
+<!-- ccid:security:begin (rendered by ccid render; do not edit by hand) -->
+**Security and dependencies:** watched by Renovate (with OSV vulnerability alerts); an update is merged only when its tests pass. See the [security policy](SECURITY.md).
+<!-- ccid:security:end -->
+
 A modular benchmark runner built on **pytest**. Remote targets are reached through
 pytest-testinfra backends; every setup step registers its undo in a journal on the target
 before it runs, so teardown is defined even when the controller is killed. Repetition-based
@@ -439,10 +443,10 @@ uv run mypy
 uv run pytest
 ```
 
-`.crow/ci.yaml` is a Crow pipeline definition of the same checks: it triggers on a push to
-`main` that touches `packages/**`, `pyproject.toml`, `uv.lock` or `.crow/ci.yaml`, and on
-demand. It runs inside `nix shell nixpkgs#uv nixpkgs#python312` and executes `uv sync --frozen`,
-`uv run ruff check .`, `uv run ruff format --check .`, `uv run mypy` and `uv run pytest -q`.
+`.ci/ccid.toml` declares the same checks and ccid renders them into `.forgejo/workflows/ci.yml`: it runs on
+every push to `main`, on pull requests and on demand. It runs inside `nix shell` with a pinned `uv` and
+`python312` and executes `uv sync --frozen`, `uv run ruff check .`, `uv run ruff format --check .`,
+`uv run mypy` and `uv run pytest -q`.
 No target hosts are touched: the unit tests use `local://` and fake backends, and the
 end-to-end tests use pytest's `pytester`.
 

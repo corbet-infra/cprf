@@ -1,0 +1,23 @@
+schema = 1
+project = "cprf"
+
+[render]
+render_schema = 3
+
+# What .crow/ci.yaml ran: ruff, the strict mypy run and pytest over the workspace packages, with the locked
+# environment (uv.lock). uv and Python come from a pinned nixpkgs; the environment lives in a throwaway directory
+# outside the tree. No target host is touched (the tests use a fake backend); tests/vm run by hand.
+[checks.lint]
+kind = "commands"
+commands = [["bash", "-ec", "export UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy UV_PROJECT_ENVIRONMENT=$(mktemp -d)/venv; nix shell github:NixOS/nixpkgs/b7c2ada94fe99c15b0dbcf4d11fd7850b957a436#uv github:NixOS/nixpkgs/b7c2ada94fe99c15b0dbcf4d11fd7850b957a436#python312 --command bash -ec 'uv sync --frozen && uv run ruff check . && uv run ruff format --check . && uv run mypy'"]]
+
+[checks.test]
+kind = "commands"
+commands = [["bash", "-ec", "export UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy UV_PROJECT_ENVIRONMENT=$(mktemp -d)/venv; nix shell github:NixOS/nixpkgs/b7c2ada94fe99c15b0dbcf4d11fd7850b957a436#uv github:NixOS/nixpkgs/b7c2ada94fe99c15b0dbcf4d11fd7850b957a436#python312 --command bash -ec 'uv sync --frozen && uv run pytest -q'"]]
+
+[jobs.verify]
+scheduler = "forgejo"
+runs_on = "linux"
+checks = ["lint", "test"]
+workflow = "ci"
+command = ["ccid:run-declared-checks"]
