@@ -335,7 +335,14 @@ def test_write_phase_fires_the_disruption_after_n_acks(
 # --- plugin: a cell through pytest, JSONL rows, cprf report ---------------------------------------------------------------
 
 
-def test_cell_runs_through_pytest_and_the_report_renders(pytester: pytest.Pytester, tmp_path: Path) -> None:
+def test_cell_runs_through_pytest_and_the_report_renders(
+    pytester: pytest.Pytester, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # the subject is the path through pytest, the rows and the report, not the quiet-host gate (test_core covers it): on a busy CI
+    # runner the real gate refuses to record ("no quiet host in 4 attempts"), so here the host always counts as quiet
+    monkeypatch.setattr(
+        "cprf_storage.cell.background_ok", lambda *_: (True, "the host load is not this test's subject")
+    )
     pytester.makefile(".toml", inv='[hosts.a]\nspec = "local://"\n')
     pytester.makefile(
         ".toml",
